@@ -21,6 +21,29 @@ class QueryError(ValueError):
     """A query that cannot be run against this index."""
 
 
+class CollectionQueryError(QueryError):
+    """One or more collections failed while the others may have succeeded.
+
+    ``partial`` holds the rows from the collections that did not fail.
+    """
+
+    def __init__(
+        self, errors: dict[str, BaseException], partial: pd.DataFrame
+    ) -> None:
+        self.errors = errors
+        self.partial = partial
+        super().__init__(self._format())
+
+    def _format(self) -> str:
+        lines = [f"Query failed for {len(self.errors)} collection(s):"]
+        for name, exc in self.errors.items():
+            lines.append(f"{name}: {type(exc).__name__}: {exc}")
+        return "\n".join(lines)
+
+    def __str__(self) -> str:
+        return self._format()
+
+
 def _split_modality_tokens(value: object) -> list[str] | None:
     """Split comma-separated modality values. ``all`` means every modality."""
     if value is None:
@@ -170,35 +193,12 @@ class ValidQuery(BaseModel):
 
         rules_list = list(rules) if rules is not None else []
 
-        if len(collections) == 1:
-            matches = [
-                _run_query(
-                    collections[0],
-                    store,
-                    requested_modalities,
-                    rules_list,
-                )
-            ]
-        else:
-            matches = []
-            with ThreadPoolExecutor() as executor:
-                future_by_col = {
-                    col: executor.submit(
-                        _run_query,
-                        col,
-                        store,
-                        requested_modalities,
-                        rules_list,
-                    )
-                    for col in collections
-                }
-                for col in collections:
-                    matches.append(future_by_col[col].result())
-
-        if not matches:
-            return pd.DataFrame()
-
-        return pd.concat(matches, ignore_index=True)
+        return _collect_results(
+            collections,
+            store,
+            requested_modalities,
+            rules_list,
+        )
 
     def _reject_unknown_modalities(self, store: IndexedDatasets) -> None:
         """Raise when a requested modality is absent from the whole index.
@@ -242,6 +242,42 @@ class ValidQuery(BaseModel):
         )
 
 
+def _collect_results(
+    collections: list[str],
+    store: IndexedDatasets,
+    modalities: list[str] | None,
+    rules: list[Rule],
+) -> pd.DataFrame:
+    """Run every collection. Raise with the partial frame if any failed."""
+    errors: dict[str, BaseException] = {}
+    results: list[pd.DataFrame] = []
+    with ThreadPoolExecutor() as executor:
+        future_by_col = {
+            col: executor.submit(
+                _run_query,
+                col,
+                store,
+                modalities,
+                rules,
+            )
+            for col in collections
+        }
+        for col in collections:
+            try:
+                results.append(future_by_col[col].result())
+            except Exception as exc:
+                errors[col] = exc
+
+    if results:
+        partial = pd.concat(results, ignore_index=True)
+    else:
+        partial = pd.DataFrame()
+
+    if errors:
+        raise CollectionQueryError(errors, partial)
+    return partial
+
+
 def _filter_modalities(
     modalities: list[str] | None, index: pd.DataFrame
 ) -> pd.DataFrame:
@@ -256,58 +292,52 @@ def _run_query(
     modalities: list[str] | None,
     rules: list[Rule],
 ) -> pd.DataFrame:
-    try:
-        col = store.get_collection(collection)
+    col = store.get_collection(collection)
 
-        _filtered = col.read_index_rows(modalities)
-        sample_ids = set(_filtered["SampleID"].unique())
-        if len(sample_ids) == 0:
-            logger.warning(
-                "No modalities matches found for collection %s.", collection
-            )
-            return pd.DataFrame()
-
-        for rule in rules:
-            rule_modality = rule.modality
-            _filtered = col.read_index_rows([rule_modality])
-            skips = NonNumericSkips()
-
-            def matches(
-                row: pd.Series,
-                rule: Rule = rule,
-                skips: NonNumericSkips = skips,
-            ) -> bool:
-                return rule.evaluate(row, skips)
-
-            mask = _filtered.apply(matches, axis=1)
-            if skips.count:
-                logger.warning(
-                    "Skipped %s non-numeric value(s) for rule %s in collection %s.",
-                    skips.count,
-                    rule,
-                    collection,
-                )
-
-            if len(_filtered[mask]) == 0:
-                logger.warning(
-                    "No rules matches found for collection %s and rule %s.",
-                    collection,
-                    rule,
-                )
-                sample_ids = set()
-                break
-            chosen_sample_ids = set(_filtered[mask]["SampleID"].unique())
-            sample_ids = sample_ids.intersection(chosen_sample_ids)
-
-        # All modalities for surviving SampleIDs; Parquet filter avoids a full pandas index.
-        result = col.read_index_rows(
-            modalities=None,
-            sample_ids=sample_ids,
-        ).copy()
-        result["Collection"] = collection
-        return result
-    except Exception as e:
-        logger.error(
-            "Error running query for collection %s: %s", collection, e
+    _filtered = col.read_index_rows(modalities)
+    sample_ids = set(_filtered["SampleID"].unique())
+    if len(sample_ids) == 0:
+        logger.warning(
+            "No modalities matches found for collection %s.", collection
         )
         return pd.DataFrame()
+
+    for rule in rules:
+        rule_modality = rule.modality
+        _filtered = col.read_index_rows([rule_modality])
+        skips = NonNumericSkips()
+
+        def matches(
+            row: pd.Series,
+            rule: Rule = rule,
+            skips: NonNumericSkips = skips,
+        ) -> bool:
+            return rule.evaluate(row, skips)
+
+        mask = _filtered.apply(matches, axis=1)
+        if skips.count:
+            logger.warning(
+                "Skipped %s non-numeric value(s) for rule %s in collection %s.",
+                skips.count,
+                rule,
+                collection,
+            )
+
+        if len(_filtered[mask]) == 0:
+            logger.warning(
+                "No rules matches found for collection %s and rule %s.",
+                collection,
+                rule,
+            )
+            sample_ids = set()
+            break
+        chosen_sample_ids = set(_filtered[mask]["SampleID"].unique())
+        sample_ids = sample_ids.intersection(chosen_sample_ids)
+
+    # All modalities for surviving SampleIDs; Parquet filter avoids a full pandas index.
+    result = col.read_index_rows(
+        modalities=None,
+        sample_ids=sample_ids,
+    ).copy()
+    result["Collection"] = collection
+    return result

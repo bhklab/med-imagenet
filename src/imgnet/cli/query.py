@@ -5,7 +5,12 @@ import json
 from pydantic import ValidationError
 
 from imgnet.imgnet import ImgNet
-from imgnet.query import QueryError, ValidQuery, parse_rule_node
+from imgnet.query import (
+    CollectionQueryError,
+    QueryError,
+    ValidQuery,
+    parse_rule_node,
+)
 from imgnet.collections.store import IndexedDatasets
 from imgnet.collections.source import FileType
 from imgnet.loggers import logger
@@ -86,6 +91,14 @@ def _validation_message(exc: ValidationError) -> str:
          "Example: -r 'MR(SeriesDescription==\"T2_AXIAL\")' "
          "Example: -r 'CT(PatientSex==\"F\" OR PatientAge<30)'",
 )
+@click.option(
+    "--keep-going",
+    is_flag=True,
+    help=(
+        "Write partial results when some collections fail. The result is "
+        "incomplete and the command still exits non-zero."
+    ),
+)
 
 
 def query(
@@ -95,6 +108,7 @@ def query(
     modality: list[str],
     file_type: str | None,
     rules: list[str] | None,
+    keep_going: bool,
 ) -> None:
     """Query medical imaging datasets and save matching DICOM series metadata.
 
@@ -172,8 +186,15 @@ def query(
 
     store = IndexedDatasets()
     imgnet = ImgNet(output_path, store=store)
+    incomplete: CollectionQueryError | None = None
     try:
         results = imgnet.query(valid_query)
+    except CollectionQueryError as exc:
+        if not keep_going:
+            click.echo(str(exc), err=True)
+            raise SystemExit(1) from None
+        results = exc.partial
+        incomplete = exc
     except QueryError as exc:
         raise click.ClickException(str(exc)) from None
 
@@ -189,3 +210,6 @@ def query(
     logger.info(f"Saved ValidQuery json to {output_path / 'valid_query.json'}.")
 
     click.echo(str(output_path / "query_results.csv"))
+    if incomplete is not None:
+        click.echo("INCOMPLETE RESULT: " + str(incomplete), err=True)
+        raise SystemExit(1)
