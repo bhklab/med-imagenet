@@ -25,8 +25,10 @@ order that contains at least 20 samples and all of:
 - at least 3 samples with a row `PatientAge <= 50`
 
 Every CT and SEG row for those samples is kept. The filter is
-`pyarrow.compute.is_in` on the table from `pyarrow.parquet.read_table`,
-written with `pyarrow.parquet.write_table`, so the file schema is unchanged.
+`pyarrow.compute.is_in` on the physical columns from
+`pyarrow.parquet.read_table` (the `Modality` column that `read_table`
+reattaches from pandas metadata is dropped; it is not stored in the
+source files). Written with `pyarrow.parquet.write_table`.
 
 ### Kept SampleIDs
 

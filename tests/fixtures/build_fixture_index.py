@@ -76,12 +76,30 @@ def _copy_full(source_collection: Path, dest_collection: Path) -> None:
         shutil.copy2(source_json, dest_collection / "source.json")
 
 
+def _read_physical_table(part: Path) -> pa.Table:
+    """Read one partition using the columns actually stored in the file.
+
+    ``read_table`` reattaches ``Modality`` from pandas metadata. That column
+    is not stored: it is the hive partition. Writing the reattached column
+    makes it a dictionary, which then will not merge with the hive key
+    (a string) when a query reads more than one modality.
+    """
+    parquet_file = pq.ParquetFile(part)
+    table = pq.read_table(part)
+    physical = [
+        name
+        for name in parquet_file.schema_arrow.names
+        if name in table.column_names
+    ]
+    return table.select(physical)
+
+
 def _partition_tables(collection: Path) -> list[tuple[str, pa.Table]]:
     """Read every Hive partition. Order is the sorted modality directory name."""
     tables: list[tuple[str, pa.Table]] = []
     for part in sorted((collection / "parquet").glob("Modality=*/part-0.parquet")):
         modality = part.parent.name.split("=", 1)[1]
-        tables.append((modality, pq.read_table(part)))
+        tables.append((modality, _read_physical_table(part)))
     if not tables:
         msg = f"No part-0.parquet files under {collection / 'parquet'}"
         raise SystemExit(msg)
@@ -214,8 +232,10 @@ def _write_info(
             f"- at least {MIN_AGE_AT_MOST_50} samples with a row `PatientAge <= 50`",
             "",
             "Every CT and SEG row for those samples is kept. The filter is",
-            "`pyarrow.compute.is_in` on the table from `pyarrow.parquet.read_table`,",
-            "written with `pyarrow.parquet.write_table`, so the file schema is unchanged.",
+            "`pyarrow.compute.is_in` on the physical columns from",
+            "`pyarrow.parquet.read_table` (the `Modality` column that `read_table`",
+            "reattaches from pandas metadata is dropped; it is not stored in the",
+            "source files). Written with `pyarrow.parquet.write_table`.",
             "",
             "### Kept SampleIDs",
             "",
