@@ -111,11 +111,16 @@ class ValidQuery(BaseModel):
         return _split_modality_tokens(value)
 
     rules: list[Rule] | None = Field(
-        description="The query filter rules, optionally grouped by modality",
+        description=(
+            "Filter rules. Each rule names one modality. AND/OR combine "
+            "conditions inside a rule. Multiple rules are ANDed. == and != "
+            "are unanchored case-sensitive regular expressions; (?i) makes "
+            "a pattern case-insensitive. < <= > >= compare numbers."
+        ),
         default=None,
         examples=[
-            "MR(ImageType=='PRIMARY' AND PixelPaddingValue == 1)",
-            "RTSTRUCT(ROINames == ['lung', 'lung.*'])",
+            'MR(BodyPartExamined=="(?i)prostate")',
+            'RTSTRUCT(ROINames=="Tumor")',
         ],
     )
     file_type: FileType | None = Field(

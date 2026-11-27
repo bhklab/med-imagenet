@@ -27,7 +27,127 @@ def _validation_message(exc: ValidationError) -> str:
         return message[len(prefix) :]
     return message
 
-@click.command(no_args_is_help=True)
+
+# Runnable examples. The --input-path replay is documented in the help
+# but is not in this list: the parametrised test runs every entry.
+QUERY_EXAMPLES: list[tuple[str, list[str]]] = [
+    (
+        "Tumor-contoured CT series in 4D-Lung",
+        [
+            "-c",
+            "4D-Lung",
+            "-m",
+            "CT",
+            "-m",
+            "RTSTRUCT",
+            "-r",
+            'RTSTRUCT(ROINames=="Tumor")',
+        ],
+    ),
+    (
+        "CT and RTSTRUCT in 4D-Lung, comma-separated modality",
+        ["-c", "4D-Lung", "-m", "CT,RTSTRUCT"],
+    ),
+    (
+        "Case-insensitive prostate MR",
+        ["-m", "MR", "-r", 'MR(BodyPartExamined=="(?i)prostate")'],
+    ),
+    (
+        "Prostate or brain MR, OR inside one modality",
+        [
+            "-m",
+            "MR",
+            "-r",
+            'MR(BodyPartExamined=="(?i)prostate" OR BodyPartExamined=="(?i)brain")',
+        ],
+    ),
+    (
+        "Female patients over 50, numeric comparison and lower-case sex",
+        ["-m", "CT", "-r", 'CT(PatientSex=="f" AND PatientAge>50)'],
+    ),
+    (
+        "Two rules are ANDed",
+        [
+            "-c",
+            "4D-Lung",
+            "-m",
+            "CT",
+            "-m",
+            "RTSTRUCT",
+            "-r",
+            "CT(SliceThickness<=3)",
+            "-r",
+            'RTSTRUCT(ROINames=="Tumor")',
+        ],
+    ),
+    (
+        "NIfTI MR files",
+        ["-ft", "nifti", "-m", "MR"],
+    ),
+]
+
+REPLAY_EXAMPLE: tuple[str, list[str]] = (
+    "Re-run a previous query",
+    ["-i", "./previous_query/valid_query.json"],
+)
+
+
+def _render_examples(examples: list[tuple[str, list[str]]]) -> str:
+    """One click no-wrap block per example.
+
+    A blank line ends the ``\\b`` paragraph, so each example needs its own.
+    """
+    blocks: list[str] = []
+    for title, args in examples:
+        command = "imgnet query " + " ".join(args)
+        blocks.append(f"\b\n  # {title}\n  {command}")
+    return "\n\n".join(blocks)
+
+
+def _query_help() -> str:
+    """Help text. ``\\b`` lines tell click not to rewrap the block that follows."""
+    examples = _render_examples([*QUERY_EXAMPLES, REPLAY_EXAMPLE])
+    return (
+        "Query the index and save the matching rows "
+        "(DICOM series and NIfTI files).\n"
+        "\n"
+        "Results are saved as query_results.csv, which can be piped into "
+        "imgnet download. valid_query.json can be reused with --input-path.\n"
+        "\n"
+        "\b\n"
+        "HOW A QUERY WORKS:\n"
+        "  1. -m chooses which modalities' rows seed the set of samples.\n"
+        "     Comma-separated or repeated. No -m, or -m all, means every modality.\n"
+        "  2. Each -r rule names one modality, for example CT(...). A rule\n"
+        "     cannot span modalities. AND/OR combine conditions inside a rule.\n"
+        "     Multiple -r rules are ANDed.\n"
+        "  3. A sample is kept only if, for every rule, at least one of its\n"
+        "     rows of that modality matches.\n"
+        "  4. The output is every row of every kept sample, all modalities,\n"
+        "     not only the rule's modality.\n"
+        "  5. == and != are unanchored, case-sensitive regular expressions\n"
+        "     (re.search). (?i) makes them case-insensitive; ^...$ anchors\n"
+        "     them. String values must be double-quoted.\n"
+        "  6. < <= > >= compare numerically. Text that holds a number is\n"
+        "     parsed; non-numeric text does not match.\n"
+        "  7. Null or missing columns never match any operator, including !=.\n"
+        "  8. A rule whose modality is not in -m is an error. An unknown\n"
+        "     modality is an error. If any collection fails, the command exits\n"
+        "     non-zero and writes nothing unless --keep-going.\n"
+        "  9. Tag values are raw, not harmonised. For example, PatientSex is\n"
+        "     m/f, and BodyPartExamined varies in case between collections.\n"
+        "\n"
+        "\b\n"
+        "EXAMPLES:\n"
+        "\n"
+        f"{examples}\n"
+    )
+
+
+QUERY_HELP = _query_help()
+
+
+@click.command(no_args_is_help=True, help=QUERY_HELP)
 @click.help_option("--help", "-h")
 @click.option(
     "--output-dir",
@@ -69,7 +189,10 @@ def _validation_message(exc: ValidationError) -> str:
     type=str,
     multiple=True,
     default=None,
-    help="Include only files of this imaging modality (e.g., CT, MR, RTSTRUCT, SEG). Can be specified multiple times.",
+    help=(
+        "Modalities whose rows seed the sample set (e.g. CT, MR, RTSTRUCT). "
+        "Comma-separated or repeated. 'all' means every modality."
+    ),
 )
 @click.option(
     "--file-type",
@@ -86,10 +209,13 @@ def _validation_message(exc: ValidationError) -> str:
     type=str,
     default=None,
     multiple=True,
-    help="Filter series by metadata using boolean expressions. Format: modality(condition AND/OR condition). "
-         "Example: -r 'CT(PatientAge>50 AND StudyDescription!=\"CHEST\")' "
-         "Example: -r 'MR(SeriesDescription==\"T2_AXIAL\")' "
-         "Example: -r 'CT(PatientSex==\"F\" OR PatientAge<30)'",
+    help=(
+        "One modality per rule. AND/OR combine conditions inside that rule; "
+        "multiple -r rules are ANDed. "
+        "Example: -r 'MR(BodyPartExamined==\"(?i)prostate\")' "
+        "Example: -r 'CT(PatientSex==\"f\" AND PatientAge>50)' "
+        "Example: -r 'RTSTRUCT(ROINames==\"Tumor\")'"
+    ),
 )
 @click.option(
     "--keep-going",
@@ -110,46 +236,7 @@ def query(
     rules: list[str] | None,
     keep_going: bool,
 ) -> None:
-    """Query medical imaging datasets and save matching DICOM series metadata.
-
-    Searches across indexed imaging collections to find series that match your
-    criteria. Results are saved as a CSV file that can be piped into 
-    `imgnet download` to retrieve the actual image files.
-
-    Output files in <output-dir>:
-      - query_results.csv      : List of matching series with their metadata
-      - valid_query.json       : The query used (can be reused with --input-path)
-      - valid_query_schema.json: JSON schema for the query format
-
-    \b
-    QUERY LOGIC:
-      All specified filters are combined with AND logic. For example, using
-      --collection 4D-Lung --modality CT --rules "CT(PatientAge>50)"
-      will only match CT series from the 4D-Lung collection where patient age > 50.
-
-      Rules provide the most powerful filtering and support:
-      - Operators: ==, !=, <=, >=, <, >
-      - Logical: AND, OR, and parentheses for grouping
-      - Values: strings (quoted), numbers, or unquoted words
-
-    \b
-    EXAMPLES:
-      # Query all CT scans from the 4D-Lung collection
-      imgnet query -c 4D-Lung -m CT
-
-      # Query multiple collections for MR and CT, save to custom directory
-      imgnet query -o ./my_query -c 4D-Lung -c Adrenal-ACC-Ki67-Seg -m MR -m CT
-
-      # Find female patients over 50 with CT chest scans
-      imgnet query -r 'CT(PatientSex=="F" AND PatientAge>50 AND StudyDescription=="CHEST")'
-
-      # Find either CT or MR studies for patients under 30
-      imgnet query -r 'CT(PatientAge<30) OR MR(PatientAge<30)'
-
-      # Re-run a previous query
-      imgnet query -i ./previous_query/valid_query.json
-
-    """
+    """Query the index and save the matching rows (DICOM series and NIfTI files)."""
     # Validate before creating the output directory so a bad query writes nothing.
     try:
         if input_path:

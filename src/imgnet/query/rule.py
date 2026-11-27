@@ -137,8 +137,10 @@ class ConditionRule(BaseModel):
     )
     comparison: Literal[">", "<", ">=", "<=", "==", "!="] = Field(
         description=(
-            "The comparison type. `==`/`!=` interpret the comparison value as regex. "
-            "`>`/`<`/`>=`/`<=` interpret the comparison value as a numeric value."
+            "== and != are unanchored, case-sensitive regular expressions "
+            "(re.search). (?i) makes them case-insensitive; ^...$ anchors "
+            "them. < <= > >= compare numbers. Numeric text is parsed; "
+            "non-numeric text does not match. Nulls never match."
         ),
     )
 
