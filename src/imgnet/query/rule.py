@@ -4,9 +4,10 @@ import operator
 import re
 from typing import Literal
 
+import numpy as np
 import pandas as pd
 from lark import Lark, Transformer
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 GRAMMAR = r"""
 start: modality "(" expr ")"
@@ -75,6 +76,53 @@ NUMERIC_OPS = {
 }
 
 
+class NonNumericSkips:
+    """Count of non-numeric tokens skipped while evaluating one rule.
+
+    ``_run_query`` passes a fresh instance per collection. The rule object
+    itself is shared by every collection thread, so the count cannot live
+    on the rule.
+    """
+
+    def __init__(self) -> None:
+        self.count = 0
+
+    def add(self) -> None:
+        self.count += 1
+
+
+def _is_scalar_null(value: object) -> bool:
+    """True for None, NaN, pd.NA, and pd.NaT. Arrays are not scalar nulls."""
+    if isinstance(value, (list, tuple, np.ndarray)):
+        return False
+    return bool(pd.isna(value))
+
+
+def _cell_tokens(tag_value: object) -> list[object] | None:
+    """Normalise a metadata cell into tokens.
+
+    Returns None for a scalar null. Those never match, including ``!=``.
+    Lists and arrays are unpacked before ``pd.isna``: ``pd.isna`` on an
+    array returns an array, and using that as a boolean raises.
+    """
+    if isinstance(tag_value, (list, tuple, np.ndarray)):
+        return list(tag_value)
+
+    if tag_value is None or _is_scalar_null(tag_value):
+        return None
+
+    if isinstance(tag_value, str):
+        stripped = tag_value.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            matches = re.findall(
+                r"""(['"])(.*?)\1|([^'",\s\[\]]+)""", tag_value
+            )
+            return [match[1] if match[1] else match[2] for match in matches]
+        return [stripped]
+
+    return [tag_value]
+
+
 class ConditionRule(BaseModel):
     """Leaf: one tag compared to a value."""
 
@@ -97,64 +145,86 @@ class ConditionRule(BaseModel):
     def __repr__(self) -> str:
         return _format_rule_repr(self, 0)
 
-    def evaluate(self, row: pd.Series) -> bool:  # noqa: PLR0912, PLR0911
-        """Evaluate whether a metadata row (Series indexed by tag names) matches this rule."""
-        tag_value = row.get(self.tag)
-        if tag_value is None:
-            return False
-        if pd.isna(tag_value):
-            return False
+    @model_validator(mode="after")
+    def numeric_comparison_value_is_numeric(self) -> ConditionRule:
+        """Reject ``<``/``>`` rules whose comparison value is not a number."""
+        if self.comparison not in NUMERIC_OPS:
+            return self
+        if isinstance(self.value, list):
+            msg = (
+                f"{self.comparison} comparisons only support a numeric "
+                "value, not a list."
+            )
+            raise ValueError(msg)
+        try:
+            float(self.value)
+        except (TypeError, ValueError) as exc:
+            msg = (
+                f"Comparison {self.comparison!r} needs a numeric value, "
+                f"got {self.value!r}."
+            )
+            raise ValueError(msg) from exc
+        return self
 
-        # Handles list-formatted values
-        if isinstance(tag_value, str):
-            if tag_value.strip().startswith(
-                "["
-            ) and tag_value.strip().endswith("]"):
-                matches = re.findall(
-                    r"""(['"])(.*?)\1|([^'",\s\[\]]+)""", tag_value
-                )
-                tag_value = [m[1] if m[1] else m[2] for m in matches]
-            else:
-                tag_value = [tag_value.strip()]
+    def evaluate(  # noqa: PLR0911, PLR0912
+        self,
+        row: pd.Series,
+        skipped_non_numeric: NonNumericSkips | None = None,
+    ) -> bool:
+        """Evaluate whether a metadata row (Series indexed by tag names) matches this rule."""
+        tokens = _cell_tokens(row.get(self.tag))
+        if tokens is None:
+            return False
 
         match self.comparison:
             case "==" | "=":
-                patterns = self.value
-                if isinstance(self.value, str):
-                    patterns = [self.value]
-                for token in tag_value:
+                patterns = (
+                    self.value
+                    if isinstance(self.value, list)
+                    else [self.value]
+                )
+                for token in tokens:
+                    text = str(token)
                     for pattern in patterns:
-                        if re.search(pattern, token):
+                        if re.search(pattern, text):
                             return True
                 return False
 
             case "!=":
-                patterns = self.value
-                if isinstance(self.value, str):
-                    patterns = [self.value]
-                for token in tag_value:
+                patterns = (
+                    self.value
+                    if isinstance(self.value, list)
+                    else [self.value]
+                )
+                for token in tokens:
+                    text = str(token)
                     for pattern in patterns:
-                        if re.search(pattern, token):
+                        if re.search(pattern, text):
                             return False
                 return True
 
             case ">" | "<" | ">=" | "<=":
                 op_fn = NUMERIC_OPS[self.comparison]
                 if isinstance(self.value, list):
-                    msg = f"{self.comparison} comparison only compatible with numeric arguments, not list."
+                    msg = (
+                        f"{self.comparison} comparison only compatible "
+                        "with numeric arguments, not list."
+                    )
                     raise ValueError(msg)
-                for token in tag_value:
-                    if token == "" or token is None or pd.isna(token):
+                threshold = float(self.value)
+                for token in tokens:
+                    if token is None or _is_scalar_null(token):
                         return False
                     try:
-                        if not op_fn(float(token), float(self.value)):
-                            return False
-                    except ValueError as exc:
-                        msg = (
-                            f"'{self.comparison}' comparisons only support numeric values."
-                            f"\nInput: {self.tag}: {tag_value}, {self.comparison} {self.value}"
-                        )
-                        raise ValueError(msg) from exc
+                        number = float(token)
+                    except (TypeError, ValueError):
+                        # Dirty text is a non-match. The caller warns once
+                        # per rule per collection, not once per row.
+                        if skipped_non_numeric is not None:
+                            skipped_non_numeric.add()
+                        return False
+                    if not op_fn(number, threshold):
+                        return False
                 return True
 
 
@@ -173,12 +243,20 @@ class BoolRule(BaseModel):
     def __repr__(self) -> str:
         return _format_rule_repr(self, 0)
 
-    def evaluate(self, row: pd.Series) -> bool:
+    def evaluate(
+        self,
+        row: pd.Series,
+        skipped_non_numeric: NonNumericSkips | None = None,
+    ) -> bool:
         """Evaluate ``row`` with AND/OR of the two subtrees."""
         if self.op == "AND":
-            return self.left.evaluate(row) and self.right.evaluate(row)
+            return self.left.evaluate(
+                row, skipped_non_numeric
+            ) and self.right.evaluate(row, skipped_non_numeric)
         elif self.op == "OR":
-            return self.left.evaluate(row) or self.right.evaluate(row)
+            return self.left.evaluate(
+                row, skipped_non_numeric
+            ) or self.right.evaluate(row, skipped_non_numeric)
         else:
             msg = f"Invalid operator: {self.op}"
             raise ValueError(msg)
@@ -212,7 +290,7 @@ class RuleTransformer(Transformer):
             value_s = value_s[1:-1]
         return ConditionRule(
             tag=str(tag),
-            comparison=str(op), # type: ignore
+            comparison=str(op),  # type: ignore
             value=value_s,
         )
 
@@ -227,7 +305,7 @@ class RuleTransformer(Transformer):
 
     def start(self, items: list[object]) -> ConditionRule | BoolRule:
         modality, expr = items
-        return _with_modality(expr, str(modality)) # type: ignore
+        return _with_modality(expr, str(modality))  # type: ignore
 
 
 def parse_rule_node(string: str) -> ConditionRule | BoolRule:

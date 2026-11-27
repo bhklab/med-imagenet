@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 
 from imgnet.collections.source import FileType
 from imgnet.loggers import logger
-from imgnet.query.rule import BoolRule, ConditionRule
+from imgnet.query.rule import BoolRule, ConditionRule, NonNumericSkips
 
 if TYPE_CHECKING:
     from imgnet.collections.store import IndexedDatasets
@@ -159,7 +159,23 @@ def _run_query(
                 )
                 continue
             _filtered = col.read_index_rows([rule_modality])
-            mask = _filtered.apply(rule.evaluate, axis=1)
+            skips = NonNumericSkips()
+
+            def matches(
+                row: pd.Series,
+                rule: Rule = rule,
+                skips: NonNumericSkips = skips,
+            ) -> bool:
+                return rule.evaluate(row, skips)
+
+            mask = _filtered.apply(matches, axis=1)
+            if skips.count:
+                logger.warning(
+                    "Skipped %s non-numeric value(s) for rule %s in collection %s.",
+                    skips.count,
+                    rule,
+                    collection,
+                )
 
             if len(_filtered[mask]) == 0:
                 logger.warning(
@@ -184,4 +200,3 @@ def _run_query(
             "Error running query for collection %s: %s", collection, e
         )
         return pd.DataFrame()
-
