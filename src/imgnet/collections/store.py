@@ -123,6 +123,14 @@ class IndexedDatasets:
             )
         return self._collection_cache[name]
 
+    @property
+    def modalities(self) -> list[str]:
+        """Sorted union of hive partition modalities across collections."""
+        names: set[str] = set()
+        for collection in self.collections:
+            names.update(self.get_collection(collection).modalities)
+        return sorted(names)
+
     def index(self, collection: str) -> pd.DataFrame:
         """Return the full Parquet index for *collection* as a DataFrame (all partitions)."""
         return self.get_collection(collection).index
@@ -197,6 +205,22 @@ class Collection:
     def parquet_root(self) -> Path:
         """Root directory of the Hive-partitioned Parquet dataset (``.../<collection>/parquet``)."""
         return self.path / "parquet"
+
+    @property
+    def modalities(self) -> list[str]:
+        """Sorted hive partition names (``parquet/Modality=<M>`` → ``<M>``).
+
+        Reads directory names only.
+        """
+        root = self.parquet_root
+        if not root.is_dir():
+            return []
+        names = [
+            path.name.split("=", 1)[1]
+            for path in root.iterdir()
+            if path.is_dir() and path.name.startswith("Modality=")
+        ]
+        return sorted(names)
 
     @property
     def _dataset(self) -> ds.Dataset:

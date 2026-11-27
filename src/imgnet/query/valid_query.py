@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from difflib import get_close_matches
 from typing import TYPE_CHECKING, Annotated, Union
 
 import pandas as pd
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from imgnet.collections.source import FileType
 from imgnet.loggers import logger
@@ -14,6 +15,45 @@ if TYPE_CHECKING:
     from imgnet.collections.store import IndexedDatasets
 
 Rule = Annotated[Union[ConditionRule, BoolRule], Field(discriminator="kind")]
+
+
+class QueryError(ValueError):
+    """A query that cannot be run against this index."""
+
+
+def _split_modality_tokens(value: object) -> list[str] | None:
+    """Split comma-separated modality values. ``all`` means every modality."""
+    if value is None:
+        return None
+
+    items: list[object]
+    if isinstance(value, str):
+        items = [value]
+    elif isinstance(value, (list, tuple)):
+        items = list(value)
+    else:
+        return None
+
+    tokens: list[str] = []
+    for item in items:
+        if item is None:
+            continue
+        for part in str(item).split(","):
+            token = part.strip()
+            if token:
+                tokens.append(token)
+
+    if any(token.casefold() == "all" for token in tokens):
+        return None
+
+    deduped: list[str] = []
+    seen: set[str] = set()
+    for token in tokens:
+        if token in seen:
+            continue
+        seen.add(token)
+        deduped.append(token)
+    return deduped
 
 
 def _rule_text(rule: Rule) -> str:
@@ -40,6 +80,13 @@ class ValidQuery(BaseModel):
         default=None,
         examples=["MR", "RTSTRUCT", ["MR", "RTSTRUCT"]],
     )
+
+    @field_validator("modalities", mode="before")
+    @classmethod
+    def split_modalities(cls, value: object) -> list[str] | None:
+        """Accept ``CT,RTSTRUCT``, repeated values, and ``all``."""
+        return _split_modality_tokens(value)
+
     rules: list[Rule] | None = Field(
         description="The query filter rules, optionally grouped by modality",
         default=None,
@@ -117,6 +164,8 @@ class ValidQuery(BaseModel):
                     )
                     raise ValueError(msg)
 
+        self._reject_unknown_modalities(store)
+
         logger.info("Running query...")
 
         rules_list = list(rules) if rules is not None else []
@@ -150,6 +199,41 @@ class ValidQuery(BaseModel):
             return pd.DataFrame()
 
         return pd.concat(matches, ignore_index=True)
+
+    def _reject_unknown_modalities(self, store: IndexedDatasets) -> None:
+        """Raise when a requested modality is absent from the whole index.
+
+        A modality that exists somewhere in the index but not in the
+        selected collections is left alone: that collection simply has
+        no matching rows.
+        """
+        if self.modalities is None:
+            return
+
+        known = store.modalities
+        by_fold = {name.casefold(): name for name in known}
+        for requested in self.modalities:
+            if requested in known:
+                continue
+
+            suggestion = by_fold.get(requested.casefold())
+            if suggestion is None:
+                close = get_close_matches(requested, known, n=1, cutoff=0.6)
+                suggestion = close[0] if close else None
+
+            known_text = ", ".join(known)
+            if suggestion is None:
+                msg = (
+                    f"Unknown modality {requested!r}. "
+                    f"Known modalities: {known_text}"
+                )
+            else:
+                msg = (
+                    f"Unknown modality {requested!r}. "
+                    f"Did you mean {suggestion!r}? "
+                    f"Known modalities: {known_text}"
+                )
+            raise QueryError(msg)
 
     def __repr__(self) -> str:
         return (

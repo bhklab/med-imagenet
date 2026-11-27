@@ -5,7 +5,7 @@ import json
 from pydantic import ValidationError
 
 from imgnet.imgnet import ImgNet
-from imgnet.query import ValidQuery, parse_rule_node
+from imgnet.query import QueryError, ValidQuery, parse_rule_node
 from imgnet.collections.store import IndexedDatasets
 from imgnet.collections.source import FileType
 from imgnet.loggers import logger
@@ -172,7 +172,10 @@ def query(
 
     store = IndexedDatasets()
     imgnet = ImgNet(output_path, store=store)
-    results = imgnet.query(valid_query)
+    try:
+        results = imgnet.query(valid_query)
+    except QueryError as exc:
+        raise click.ClickException(str(exc)) from None
 
     results.to_csv(output_path / 'query_results.csv')
     logger.info(f"Saved query results to {output_path / 'query_results.csv'}.")
