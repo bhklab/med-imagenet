@@ -4,7 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Annotated, Union
 
 import pandas as pd
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from imgnet.collections.source import FileType
 from imgnet.loggers import logger
@@ -14,6 +14,17 @@ if TYPE_CHECKING:
     from imgnet.collections.store import IndexedDatasets
 
 Rule = Annotated[Union[ConditionRule, BoolRule], Field(discriminator="kind")]
+
+
+def _rule_text(rule: Rule) -> str:
+    """One-line form used in the unlisted-modality error."""
+    if isinstance(rule, ConditionRule):
+        if isinstance(rule.value, str):
+            shown = f'"{rule.value}"'
+        else:
+            shown = str(rule.value)
+        return f"{rule.modality}({rule.tag}{rule.comparison}{shown})"
+    return f"{rule.modality}({rule.op})"
 
 
 class ValidQuery(BaseModel):
@@ -42,6 +53,30 @@ class ValidQuery(BaseModel):
         default=None,
         examples=[FileType.DICOM.value, FileType.NIFTI.value],
     )
+
+    @model_validator(mode="after")
+    def rule_modalities_are_requested(self) -> ValidQuery:
+        """Reject a rule whose modality was not requested with -m.
+
+        No -m means every modality is seeded, so there is nothing to reject.
+        Comma-splitting is a mode='before' field validator and therefore
+        runs before this check.
+        """
+        if self.modalities is None or self.rules is None:
+            return self
+
+        requested = list(self.modalities)
+        for rule in self.rules:
+            if rule.modality in requested:
+                continue
+            text = _rule_text(rule)
+            msg = (
+                f"Rule {text} applies to modality {rule.modality}, "
+                f"which is not in the requested modalities {requested}. "
+                f"Add -m {rule.modality} to include it."
+            )
+            raise ValueError(msg)
+        return self
 
     def process(self, store: IndexedDatasets) -> pd.DataFrame:
         supported_collections = store.collections
@@ -150,14 +185,6 @@ def _run_query(
 
         for rule in rules:
             rule_modality = rule.modality
-            if modalities is not None and rule_modality not in modalities:
-                logger.warning(
-                    "Rule %s is for modality %s, but requested modalities are %s.",
-                    rule,
-                    rule_modality,
-                    modalities,
-                )
-                continue
             _filtered = col.read_index_rows([rule_modality])
             skips = NonNumericSkips()
 

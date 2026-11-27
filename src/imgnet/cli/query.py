@@ -2,11 +2,25 @@ import click
 from pathlib import Path
 import json
 
+from pydantic import ValidationError
+
 from imgnet.imgnet import ImgNet
 from imgnet.query import ValidQuery, parse_rule_node
 from imgnet.collections.store import IndexedDatasets
 from imgnet.collections.source import FileType
 from imgnet.loggers import logger
+
+
+def _validation_message(exc: ValidationError) -> str:
+    """The user's sentence from a ValidationError, without pydantic's dump."""
+    errors = exc.errors()
+    if not errors:
+        return str(exc)
+    message = str(errors[0].get("msg", exc))
+    prefix = "Value error, "
+    if message.startswith(prefix):
+        return message[len(prefix) :]
+    return message
 
 @click.command(no_args_is_help=True)
 @click.help_option("--help", "-h")
@@ -122,6 +136,33 @@ def query(
       imgnet query -i ./previous_query/valid_query.json
 
     """
+    # Validate before creating the output directory so a bad query writes nothing.
+    try:
+        if input_path:
+            with open(input_path, 'rb') as f:
+                valid_query = ValidQuery.model_validate_json(f.read())
+            logger.info(f"Loaded ValidQuery from {input_path}.")
+        else:
+            collections = list(collection) if collection else None
+            modalities = list(modality) if modality else None
+            parsed_rules = [parse_rule_node(rule) for rule in rules] if rules else None
+
+            kwargs: dict[str, object] = {
+                "collections": collections,
+                "modalities": modalities,
+                "rules": parsed_rules,
+            }
+            if file_type is not None:
+                kwargs["file_type"] = file_type.lower()
+
+            valid_query = ValidQuery(**kwargs)  # type: ignore[arg-type]
+            logger.info(
+                "Generated ValidQuery: \n"
+                f"{valid_query.__repr__()}"
+            )
+    except ValidationError as exc:
+        raise click.ClickException(_validation_message(exc)) from None
+
     if output_dir is not None:
         output_path = Path(output_dir)
     else:
@@ -129,29 +170,6 @@ def query(
         logger.warning(f"No output path provided, using: {output_path}")
     output_path.mkdir(exist_ok=True)
 
-    if input_path:
-        with open(input_path, 'rb') as f:
-            valid_query = ValidQuery.model_validate_json(f.read())
-        logger.info(f"Loaded ValidQuery from {input_path}.")
-    else: 
-        collections = list(collection) if collection else None
-        modalities = list(modality) if modality else None
-        parsed_rules = [parse_rule_node(rule) for rule in rules] if rules else None
-
-        kwargs: dict[str, object] = {
-            "collections": collections,
-            "modalities": modalities,
-            "rules": parsed_rules,
-        }
-        if file_type is not None:
-            kwargs["file_type"] = file_type.lower()
-
-        valid_query = ValidQuery(**kwargs)  # type: ignore[arg-type]
-        logger.info(
-            "Generated ValidQuery: \n"
-            f"{valid_query.__repr__()}"
-        )
-    
     store = IndexedDatasets()
     imgnet = ImgNet(output_path, store=store)
     results = imgnet.query(valid_query)
