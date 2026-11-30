@@ -15,12 +15,18 @@ import httpx
 import pytest
 from click.testing import CliRunner
 from huggingface_hub import HfApi
-from huggingface_hub.errors import RevisionNotFoundError
+from huggingface_hub.errors import (
+    HfHubHTTPError,
+    OfflineModeIsEnabled,
+    RepositoryNotFoundError,
+    RevisionNotFoundError,
+)
 
 from imgnet.cli.__main__ import cli
 from imgnet.collections.revision import (
     REVISION_FILENAME,
     read_index_revision,
+    resolve_revision,
 )
 from imgnet.collections.store import IndexedDatasets
 from imgnet.download.downloaders import HuggingFaceDownloader
@@ -385,3 +391,121 @@ def test_cli_unknown_revision_is_a_clean_error(
     assert "nope" in result.output
     assert (path / "keep.txt").read_text(encoding="utf-8") == "safe"
     assert calls == []
+
+
+def _patch_dataset_info_error(
+    monkeypatch: pytest.MonkeyPatch,
+    error: BaseException,
+) -> None:
+    """Make ``dataset_info`` raise ``error`` and never touch the network."""
+
+    def dataset_info(
+        self: object,
+        repo_id: str,
+        *,
+        revision: str | None = None,
+        **kwargs: object,
+    ) -> object:
+        raise error
+
+    monkeypatch.setattr(HfApi, "dataset_info", dataset_info)
+
+
+def test_missing_revision_stays_an_unknown_revision(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_dataset_info_error(
+        monkeypatch,
+        RevisionNotFoundError("nope", response=_http_404()),
+    )
+
+    with pytest.raises(ValueError, match="Unknown index revision 'nope'"):
+        resolve_revision("nope")
+
+
+def test_missing_repository_names_the_repository(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_dataset_info_error(
+        monkeypatch,
+        RepositoryNotFoundError("missing", response=_http_404()),
+    )
+
+    with pytest.raises(ValueError, match="not found or not accessible"):
+        resolve_revision("main")
+
+
+def test_offline_mode_reports_that_hugging_face_was_not_reached(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_dataset_info_error(monkeypatch, OfflineModeIsEnabled("offline"))
+
+    with pytest.raises(ValueError) as caught:
+        resolve_revision("a2ef215e")
+
+    message = str(caught.value)
+    assert "Could not reach Hugging Face" in message
+    assert "No files were changed" in message
+    assert "Unknown index revision" not in message
+
+
+def test_server_error_is_not_an_unknown_revision(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    response = httpx.Response(
+        status_code=503,
+        request=httpx.Request("GET", "https://huggingface.co"),
+    )
+    _patch_dataset_info_error(
+        monkeypatch, HfHubHTTPError("unavailable", response=response)
+    )
+
+    with pytest.raises(ValueError) as caught:
+        resolve_revision("a2ef215e")
+
+    message = str(caught.value)
+    assert "Could not reach Hugging Face" in message
+    assert "Unknown index revision" not in message
+
+
+def test_connection_error_reports_that_hugging_face_was_not_reached(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_dataset_info_error(monkeypatch, ConnectionError("refused"))
+
+    with pytest.raises(ValueError, match="Could not reach Hugging Face"):
+        resolve_revision("a2ef215e")
+
+
+def test_unreachable_latest_revision_does_not_print_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_dataset_info_error(monkeypatch, ConnectionError("refused"))
+
+    with pytest.raises(ValueError) as caught:
+        resolve_revision(None)
+
+    message = str(caught.value)
+    assert "latest" in message
+    assert "None" not in message
+
+
+def test_cli_offline_resolution_is_a_clean_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "indexed_datasets"
+    path.mkdir()
+    marker = path / "keep.txt"
+    marker.write_text("safe", encoding="utf-8")
+    _patch_dataset_info_error(monkeypatch, OfflineModeIsEnabled("offline"))
+
+    result = CliRunner().invoke(
+        cli,
+        ["update-index", "--path", str(path), "--revision", SHA_A],
+    )
+
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)
+    assert "Error: Could not reach Hugging Face" in result.output
+    assert path.is_dir()
+    assert marker.read_text(encoding="utf-8") == "safe"

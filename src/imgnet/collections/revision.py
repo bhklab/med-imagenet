@@ -11,7 +11,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from huggingface_hub import HfApi, list_repo_commits
-from huggingface_hub.errors import HfHubHTTPError
+from huggingface_hub.errors import (
+    RepositoryNotFoundError,
+    RevisionNotFoundError,
+)
 from pydantic import BaseModel, ValidationError
 
 from imgnet.loggers import logger
@@ -42,13 +45,26 @@ def resolve_revision(
     """Return ``(full commit sha, commit title)``.
 
     ``revision`` may be a commit, tag, or branch. ``None`` means the latest
-    commit. ``RevisionNotFoundError`` and ``RepositoryNotFoundError`` are
-    subclasses of ``HfHubHTTPError`` and are reported as an unknown revision.
+    commit. A missing revision and a missing repository are reported
+    separately. Any other failure means Hugging Face could not be reached.
     """
+    label = "latest" if revision is None else repr(revision)
+
     try:
         info = HfApi().dataset_info(repo_id, revision=revision)
-    except HfHubHTTPError as exc:
+    except RevisionNotFoundError as exc:
         message = f"Unknown index revision {revision!r} for {repo_id}."
+        raise ValueError(message) from exc
+    except RepositoryNotFoundError as exc:
+        message = f"Index repository {repo_id} not found or not accessible."
+        raise ValueError(message) from exc
+    except Exception as exc:  # noqa: BLE001
+        # This call only reads from the network, before anything is deleted.
+        message = (
+            "Could not reach Hugging Face to resolve index revision "
+            f"{label} ({type(exc).__name__}: {exc}). "
+            "No files were changed."
+        )
         raise ValueError(message) from exc
 
     sha = str(info.sha)
