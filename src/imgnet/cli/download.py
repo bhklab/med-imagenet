@@ -134,20 +134,53 @@ def download(
     imgnet.download(manifest)
 
     if process:
+        import shutil
+
         from imgtools.autopipeline import Autopipeline
         from imgnet.collections.source import FileType
-        import shutil
+        from imgnet.utils.provenance import (
+            mark_dicom_result,
+            new_provenance,
+            write_provenance,
+        )
+
         procdata_path = output_dir / "procdata"
         procdata_path.mkdir(exist_ok=True, parents=True)
 
-        for collection in manifest["Collection"].unique():
+        # Classify every collection first so a crash mid-run still leaves
+        # DICOM entries as "running" and NIfTI entries as skipped.
+        collection_names = [
+            str(name) for name in manifest["Collection"].unique()
+        ]
+        provenance_path = procdata_path / "provenance.json"
+        record = new_provenance(
+            index_path=store.path,
+            manifest_path=path,
+            collections=[
+                (name, store.file_type(name)) for name in collection_names
+            ],
+            pipeline_cls=Autopipeline,
+        )
+        write_provenance(provenance_path, record)
+
+        for collection in collection_names:
             if store.file_type(collection) == FileType.DICOM:
                 logger.info(f"Processing DICOM files in collection using imgtools: {collection}")
                 pipeline = Autopipeline(
                     input_directory=srcdata_path / collection,
                     output_directory=procdata_path / collection,
                 )
-                pipeline.run()
+                try:
+                    pipeline.run()
+                except Exception as exc:
+                    # Keep today's behaviour: the error still propagates.
+                    # The file is updated first so the failed run is recorded.
+                    mark_dicom_result(record, collection, exc)
+                    write_provenance(provenance_path, record)
+                    raise
+
+                mark_dicom_result(record, collection, None)
+                write_provenance(provenance_path, record)
 
                 if delete_srcdata:
                     logger.warning(f"Flag --delete-srcdata set. Deleting source data for collection: {collection}")
