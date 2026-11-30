@@ -2,6 +2,7 @@ import click
 from pathlib import Path
 import json
 
+from lark.exceptions import UnexpectedInput
 from pydantic import ValidationError
 
 from imgnet.imgnet import ImgNet
@@ -246,7 +247,20 @@ def query(
         else:
             collections = list(collection) if collection else None
             modalities = list(modality) if modality else None
-            parsed_rules = [parse_rule_node(rule) for rule in rules] if rules else None
+            parsed_rules = None
+            if rules:
+                parsed_rules = []
+                for rule in rules:
+                    try:
+                        parsed_rules.append(parse_rule_node(rule))
+                    except UnexpectedInput as exc:
+                        raise click.ClickException(
+                            f"Invalid rule {rule!r}: {exc}"
+                        ) from None
+                    except ValidationError as exc:
+                        raise click.ClickException(
+                            f"Invalid rule {rule!r}: {_validation_message(exc)}"
+                        ) from None
 
             kwargs: dict[str, object] = {
                 "collections": collections,

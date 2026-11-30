@@ -7,6 +7,7 @@ from typing import Literal
 import numpy as np
 import pandas as pd
 from lark import Lark, Transformer
+from lark.exceptions import VisitError
 from pydantic import BaseModel, Field, model_validator
 
 GRAMMAR = r"""
@@ -312,4 +313,8 @@ class RuleTransformer(Transformer):
 
 def parse_rule_node(string: str) -> ConditionRule | BoolRule:
     tree = PARSER.parse(string)
-    return RuleTransformer().transform(tree)
+    try:
+        return RuleTransformer().transform(tree)
+    except VisitError as exc:
+        # Lark wraps the callback's exception. Callers want that error.
+        raise exc.orig_exc from None

@@ -5,6 +5,7 @@ import math
 import numpy as np
 import pandas as pd
 import pytest
+from pydantic import ValidationError
 
 from imgnet.query.rule import ConditionRule, parse_rule_node
 
@@ -87,7 +88,9 @@ def test_equality_matches_float_by_its_python_string_form() -> None:
 
 
 def test_non_numeric_comparison_value_is_rejected_at_parse() -> None:
-    with pytest.raises(Exception, match="numeric"):
+    # Lark wraps transformer errors in VisitError. Callers should see the
+    # pydantic error itself, which is a ValueError.
+    with pytest.raises(ValidationError, match="needs a numeric value"):
         parse_rule_node("CT(SliceThickness<abc)")
 
 
