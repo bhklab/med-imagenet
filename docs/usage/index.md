@@ -80,3 +80,63 @@ imgnet_output_YYYYMMDD_HHMMSS/
 │       │   └── ...
 │       └── ...                                     
 ```
+
+## Reproducible queries: pinning the index version
+
+`imgnet update-index` with no `--revision` downloads the latest index. To
+repeat a query against the same index later, pin a commit. Only a commit
+hash is reproducible: branch names move, and the index has no tags yet.
+
+```console
+imgnet update-index --revision a2ef215e876d8c4fcfd327abeb8d916e7d70d522
+```
+
+```python
+from imgnet.collections.store import IndexedDatasets
+
+IndexedDatasets(
+    force_download=True,
+    revision="a2ef215e876d8c4fcfd327abeb8d916e7d70d522",
+)
+```
+
+Queries then use that local copy and record its commit.
+`imgnet info` prints the commit you have, along with the imgnet,
+med-imagetools, idc-index, and IDC data versions. `imgnet info --json`
+prints the same record for scripts.
+
+Every query that writes `query_results.csv`, including a partial result
+from `--keep-going`, also writes `query_results.meta.json` beside it.
+The sidecar contains:
+
+- `created_at`: UTC time the file was written
+- `environment`: imgnet, Python, med-imagetools, idc-index, and IDC data
+  versions, plus an `index` object with the local path, repository,
+  commit hash, commit title, download time, and the revision that was
+  requested
+- `query`: the query that produced the rows
+- `results`: `rows`, `by_collection`, `complete`, and
+  `failed_collections`. `complete` is false when `--keep-going` saved a
+  partial result
+
+`valid_query.json` includes the same `index` object. `imgnet query -i`
+ignores that extra key, so an older file still replays.
+
+### Using a local copy of a frozen snapshot
+
+Point `IMGNET_INDEX_DIR` at a directory whose layout is
+`/path/to/snapshot/indexed_datasets/<Collection>/...`:
+
+```console
+export IMGNET_INDEX_DIR=/path/to/snapshot
+imgnet info
+```
+
+A copy made by hand has no revision record, so query outputs show the
+revision as unknown. The record is only written by `imgnet update-index`
+(or `IndexedDatasets(force_download=True)`).
+
+A citable archived snapshot will be linked here: `<DOI to be assigned>`.
+
+`imgnet update-index` deletes the folder at the target path and replaces
+it. Do not point it at your only copy of a snapshot.
