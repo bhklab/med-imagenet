@@ -1308,7 +1308,7 @@
 <ul>
 <li><em>collections</em>: Explore datasets available in the ImgNet index.</li>
 <li><em>download</em>: Download medical imaging data from an ImgNet query manifest.</li>
-<li><em>query</em>: Query medical imaging datasets and save matching DICOM series metadata.</li>
+<li><em>query</em>: Query the index and save the matching rows (DICOM series and NIfTI files).</li>
 <li><em>update-index</em>: Download and update the local ImgNet dataset index.</li>
 </ul>
 <h3 id="collections">collections<a class="headerlink" href="#collections" title="Anchor link to this section for reference">#</a></h3>
@@ -1500,31 +1500,44 @@ are stored in the <code>procdata</code> directory.</p>
 </tbody>
 </table>
 <h3 id="query">query<a class="headerlink" href="#query" title="Anchor link to this section for reference">#</a></h3>
-<p>Query medical imaging datasets and save matching DICOM series metadata.</p>
-<p>Searches across indexed imaging collections to find series that match your
-criteria. Results are saved as a CSV file that can be piped into 
-<code>imgnet download</code> to retrieve the actual image files.</p>
-<p>Output files in <output-dir>:
-  - query_results.csv      : List of matching series with their metadata
-  - valid_query.json       : The query used (can be reused with --input-path)
-  - valid_query_schema.json: JSON schema for the query format</p>
-<p>QUERY LOGIC:
-  All specified filters are combined with AND logic. For example, using
-  --collection 4D-Lung --modality CT --rules "CT(PatientAge&gt;50)"
-  will only match CT series from the 4D-Lung collection where patient age &gt; 50.</p>
-<p>Rules provide the most powerful filtering and support:
-  - Operators: ==, !=, &lt;=, &gt;=, &lt;, &gt;
-  - Logical: AND, OR, and parentheses for grouping
-  - Values: strings (quoted), numbers, or unquoted words</p>
-<p>EXAMPLES:
-  # Query all CT scans from the 4D-Lung collection
-  imgnet query -c 4D-Lung -m CT</p>
-<p># Query multiple collections for MR and CT, save to custom directory
-  imgnet query -o ./my_query -c 4D-Lung -c Adrenal-ACC-Ki67-Seg -m MR -m CT</p>
-<p># Find female patients over 50 with CT chest scans
-  imgnet query -r 'CT(PatientSex=="F" AND PatientAge&gt;50 AND StudyDescription=="CHEST")'</p>
-<p># Find either CT or MR studies for patients under 30
-  imgnet query -r 'CT(PatientAge&lt;30) OR MR(PatientAge&lt;30)'</p>
+<p>Query the index and save the matching rows (DICOM series and NIfTI files).</p>
+<p>Results are saved as query_results.csv, which can be piped into imgnet download. valid_query.json can be reused with --input-path.</p>
+<p>HOW A QUERY WORKS:
+  1. -m chooses which modalities' rows seed the set of samples.
+     Comma-separated or repeated. No -m, or -m all, means every modality.
+  2. Each -r rule names one modality, for example CT(...). A rule
+     cannot span modalities. AND/OR combine conditions inside a rule.
+     Multiple -r rules are ANDed.
+  3. A sample is kept only if, for every rule, at least one of its
+     rows of that modality matches.
+  4. The output is every row of every kept sample, all modalities,
+     not only the rule's modality.
+  5. == and != are unanchored, case-sensitive regular expressions
+     (re.search). (?i) makes them case-insensitive; ^...$ anchors
+     them. String values must be double-quoted.
+  6. &lt; &lt;= &gt; &gt;= compare numerically. Text that holds a number is
+     parsed; non-numeric text does not match.
+  7. Null or missing columns never match any operator, including !=.
+  8. A rule whose modality is not in -m is an error. An unknown
+     modality is an error. If any collection fails, the command exits
+     non-zero and writes nothing unless --keep-going.
+  9. Tag values are raw, not harmonised. For example, PatientSex is
+     m/f, and BodyPartExamined varies in case between collections.</p>
+<p>EXAMPLES:</p>
+<p># Tumor-contoured CT series in 4D-Lung
+  imgnet query -c 4D-Lung -m CT -m RTSTRUCT -r RTSTRUCT(ROINames=="Tumor")</p>
+<p># CT and RTSTRUCT in 4D-Lung, comma-separated modality
+  imgnet query -c 4D-Lung -m CT,RTSTRUCT</p>
+<p># Case-insensitive prostate MR
+  imgnet query -m MR -r MR(BodyPartExamined=="(?i)prostate")</p>
+<p># Prostate or brain MR, OR inside one modality
+  imgnet query -m MR -r MR(BodyPartExamined=="(?i)prostate" OR BodyPartExamined=="(?i)brain")</p>
+<p># Female patients over 50, numeric comparison and lower-case sex
+  imgnet query -m CT -r CT(PatientSex=="f" AND PatientAge&gt;50)</p>
+<p># Two rules are ANDed
+  imgnet query -c 4D-Lung -m CT -m RTSTRUCT -r CT(SliceThickness&lt;=3) -r RTSTRUCT(ROINames=="Tumor")</p>
+<p># NIfTI MR files
+  imgnet query -ft nifti -m MR</p>
 <p># Re-run a previous query
   imgnet query -i ./previous_query/valid_query.json</p>
 <p><strong>Usage:</strong></p>
@@ -1568,7 +1581,7 @@ criteria. Results are saved as a CSV file that can be piped into
 <tr>
 <td><code>--modality</code>, <code>-m</code></td>
 <td>text</td>
-<td>Include only files of this imaging modality (e.g., CT, MR, RTSTRUCT, SEG). Can be specified multiple times.</td>
+<td>Modalities whose rows seed the sample set (e.g. CT, MR, RTSTRUCT). Comma-separated or repeated. 'all' means every modality.</td>
 <td>None</td>
 </tr>
 <tr>
@@ -1580,8 +1593,14 @@ criteria. Results are saved as a CSV file that can be piped into
 <tr>
 <td><code>--rules</code>, <code>-r</code></td>
 <td>text</td>
-<td>Filter series by metadata using boolean expressions. Format: modality(condition AND/OR condition). Example: -r 'CT(PatientAge&gt;50 AND StudyDescription!="CHEST")' Example: -r 'MR(SeriesDescription=="T2_AXIAL")' Example: -r 'CT(PatientSex=="F" OR PatientAge&lt;30)'</td>
+<td>One modality per rule. AND/OR combine conditions inside that rule; multiple -r rules are ANDed. Example: -r 'MR(BodyPartExamined=="(?i)prostate")' Example: -r 'CT(PatientSex=="f" AND PatientAge&gt;50)' Example: -r 'RTSTRUCT(ROINames=="Tumor")'</td>
 <td>None</td>
+</tr>
+<tr>
+<td><code>--keep-going</code></td>
+<td>boolean</td>
+<td>Write partial results when some collections fail. The result is incomplete and the command still exits non-zero.</td>
+<td><code>Sentinel.UNSET</code></td>
 </tr>
 </tbody>
 </table>
