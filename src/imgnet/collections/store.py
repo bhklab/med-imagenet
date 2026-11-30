@@ -11,6 +11,15 @@ import pandas as pd
 import pyarrow.dataset as ds
 from tqdm import tqdm
 
+from imgnet.collections.revision import (
+    INDEX_REPO_ID,
+    REVISION_FILENAME,
+    IndexRevision,
+    read_index_revision,
+    resolve_revision,
+    utc_timestamp,
+    write_index_revision,
+)
 from imgnet.collections.source import (
     FileType,
     SourceConfig,
@@ -27,6 +36,94 @@ from imgnet.download import BaseDownloader, HuggingFaceDownloader
 from imgnet.loggers import logger, tqdm_logging_redirect
 
 from imgnet.utils import get_idc_client
+
+
+def _download_index(path: Path, revision: str | None) -> None:
+    """Replace ``path`` with one resolved index commit.
+
+    The revision is resolved before the existing folder is deleted. A typo
+    or a network error then leaves the current index in place.
+    """
+    sha, title = resolve_revision(revision)
+    logger.info(
+        "Downloading index %s @ %s (%s) to %s",
+        INDEX_REPO_ID,
+        sha[:12],
+        title,
+        path,
+    )
+
+    if path.exists():
+        shutil.rmtree(path)
+        logger.warning(
+            "Deleted existing indexed datasets directory at %s.",
+            path.resolve(),
+        )
+
+    download_dir = path.parent
+    download_dir.mkdir(parents=True, exist_ok=True)
+
+    # Pass the resolved sha, not the user's branch name. A branch can move
+    # between this check and the file listing.
+    downloader = HuggingFaceDownloader(INDEX_REPO_ID, revision=sha)
+    downloader.download(
+        output_path=download_dir,
+        ignore_patterns=[".git*"],
+        force_download=True,
+    )
+
+    record = IndexRevision(
+        repo_id=INDEX_REPO_ID,
+        requested_revision=revision,
+        commit_sha=sha,
+        commit_title=title,
+        downloaded_at=utc_timestamp(),
+    )
+    write_index_revision(path, record)
+
+
+def _require_local_revision(path: Path, revision: str | None) -> None:
+    """Raise when ``revision`` is not the commit already stored at ``path``.
+
+    ``revision is None`` keeps the folder as it is. A different commit is
+    not downloaded over the folder: it may be the user's only copy of a
+    frozen snapshot.
+    """
+    if revision is None:
+        return
+
+    sha, _title = resolve_revision(revision)
+    local = read_index_revision(path)
+    local_sha = local.commit_sha if local is not None else None
+    if local_sha == sha:
+        return
+
+    shown = local_sha if local_sha is not None else "an unknown revision"
+    message = (
+        f"Local index at {path} is at {shown}, not {sha}. "
+        f"Run: imgnet update-index --revision {revision}"
+    )
+    raise ValueError(message)
+
+
+def _log_loaded_index(path: Path, record: IndexRevision | None) -> None:
+    """Log the commit once, whether it was just downloaded or reused."""
+    if record is None:
+        logger.info(
+            "Index at %s: revision unknown (no %s). "
+            "Run 'imgnet update-index' to record it.",
+            path,
+            REVISION_FILENAME,
+        )
+        return
+
+    logger.info(
+        "Index %s @ %s (%s) at %s",
+        record.repo_id,
+        record.commit_sha[:12],
+        record.commit_title,
+        path,
+    )
 
 
 def _unknown_collection_message(known: list[str], name: str) -> str:
@@ -46,16 +143,25 @@ class IndexedDatasets:
     Parameters
     ----------
     path : Path | str | None
-        Path to the ``indexed_datasets`` directory
-        If not provided, the latest release from Hugging Face will be downloaded.
+        Path to the ``indexed_datasets`` directory.
+        If not provided, the default index location is used, and the index
+        is downloaded when that folder is missing.
     force_download : bool
         If true, the indexed datasets will be downloaded even if they already exist.
+    revision : str | None
+        Commit hash, tag, or branch to download. ``None`` means the latest
+        commit. When the folder already exists and ``force_download`` is
+        false, a revision other than the stored commit raises ``ValueError``
+        instead of downloading again.
     """
 
     # ---- core data access ----
 
     def __init__(
-        self, path: Path | str | None = None, force_download: bool = False
+        self,
+        path: Path | str | None = None,
+        force_download: bool = False,
+        revision: str | None = None,
     ) -> None:
         if path is None:
             path = _default_indexed_datasets_path()
@@ -64,39 +170,14 @@ class IndexedDatasets:
         logger.info(f"Indexed datasets path: {path.resolve()}")
 
         if not path.exists() or force_download:
-            from huggingface_hub import list_repo_commits
-
-            repo_id = "bhklab2026/med-image-index"
-            latest_commit = list_repo_commits(
-                repo_id=repo_id, repo_type="dataset",
-            )[0].title
-            logger.warning(
-                "Indexed datasets not found at %s or force_download is True. "
-                "Downloading latest release from Hugging Face, for repo %s. Latest commit: %s",
-                path.resolve(),
-                repo_id,
-                latest_commit,
-            )
-
-            if path.exists():
-                shutil.rmtree(path)
-                logger.warning(
-                    "Deleted existing indexed datasets directory at %s.",
-                    path.resolve(),
-                )
-
-            download_dir = path.parent
-            download_dir.mkdir(parents=True, exist_ok=True)
-
-            downloader = HuggingFaceDownloader(repo_id)
-            downloader.download(
-                output_path=download_dir,
-                ignore_patterns=[".git*"],
-                force_download=True,
-            )
+            _download_index(path, revision)
+        else:
+            _require_local_revision(path, revision)
 
         self.path = path
         self._collection_cache: dict[str, "Collection"] = {}
+        self.revision: IndexRevision | None = read_index_revision(path)
+        _log_loaded_index(path, self.revision)
 
     @property
     def summary_path(self) -> Path:

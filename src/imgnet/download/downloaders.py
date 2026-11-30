@@ -138,8 +138,17 @@ def _single_url_members(url: str) -> list[str]:
 
 
 class HuggingFaceDownloader(BaseDownloader):
-    def __init__(self, repo_id: str) -> None:
+    def __init__(self, repo_id: str, revision: str | None = None) -> None:
+        """Download a Hugging Face dataset.
+
+        ``revision`` defaults to None, which is today's behaviour and what
+        collection data sources rely on. Index downloads pass a resolved
+        commit so the file listing, archive URLs, and snapshot all use the
+        same revision. Listing the latest files and then downloading
+        another revision would mix the two.
+        """
         self.repo_id = repo_id
+        self.revision = revision
 
     def download(
         self,
@@ -194,6 +203,7 @@ class HuggingFaceDownloader(BaseDownloader):
                 repo_id=self.repo_id,
                 filename=file_name,
                 repo_type="dataset",
+                revision=self.revision,
             )
             archive = RemoteArchive(
                 archive_url,
@@ -211,13 +221,15 @@ class HuggingFaceDownloader(BaseDownloader):
 
         if len(files_to_download) > 0:
             with tqdm_logging_redirect():
+                snapshot_kwargs = dict(kwargs)
+                snapshot_kwargs["revision"] = self.revision
                 snapshot_download(
                     repo_id=self.repo_id,
                     local_dir=output_path,
                     tqdm_class=_tqdm,
                     allow_patterns=files_to_download,
                     repo_type="dataset",
-                    **kwargs,
+                    **snapshot_kwargs,
                 )
 
     @property
@@ -225,7 +237,7 @@ class HuggingFaceDownloader(BaseDownloader):
         from huggingface_hub import HfApi
 
         api = HfApi()
-        info = api.dataset_info(self.repo_id)
+        info = api.dataset_info(self.repo_id, revision=self.revision)
         used_storage = info.used_storage
         if used_storage is None:
             return 0.0
@@ -238,7 +250,7 @@ class HuggingFaceDownloader(BaseDownloader):
         from huggingface_hub import HfApi
 
         api = HfApi()
-        info = api.dataset_info(self.repo_id)
+        info = api.dataset_info(self.repo_id, revision=self.revision)
         siblings = info.siblings or []
         top_level = [sibling.rfilename for sibling in siblings]
 
@@ -255,6 +267,7 @@ class HuggingFaceDownloader(BaseDownloader):
                 repo_id=self.repo_id,
                 filename=file_name,
                 repo_type="dataset",
+                revision=self.revision,
             )
             archive = RemoteArchive(
                 archive_url,
@@ -274,7 +287,7 @@ class HuggingFaceDownloader(BaseDownloader):
         """List top-level filenames in the repo without opening any archives."""
 
         api = HfApi()
-        info = api.dataset_info(self.repo_id)
+        info = api.dataset_info(self.repo_id, revision=self.revision)
         siblings = info.siblings or []
         return [sibling.rfilename for sibling in siblings]
 
