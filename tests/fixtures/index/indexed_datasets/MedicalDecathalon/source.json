@@ -1,0 +1,10 @@
+{
+  "file_type": "nifti",
+  "source": "s3",
+  "bucket_name": "msd-for-monai",
+  "filenames": null,
+  "post_download": [
+    "unzip"
+  ],
+  "description": "The Medical Segmentation Decathlon is a collection of 3D CT and MRI scans with expert-labeled segmentations across ten different medical tasks, such as organs and tumors. It’s widely used to evaluate how well models generalize across different anatomies and imaging types in medical image segmentation."
+}

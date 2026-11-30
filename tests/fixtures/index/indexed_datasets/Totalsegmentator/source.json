@@ -1,0 +1,9 @@
+{
+  "file_type": "nifti",
+  "source": "dropbox",
+  "url": "https://www.dropbox.com/scl/fi/oq0fsz8oauory204g8o6f/Totalsegmentator_dataset_v201.zip?rlkey=afnl2ixhqca2ukkf1v9p6jz7p&e=1&dl=0",
+  "post_download": [
+    "unzip"
+  ],
+  "description": "This is version 2 of the TotalSegmentator dataset. In 1228 CT images we segmented 117 anatomical structures covering a majority of relevant classes for most use cases. The CT images were randomly sampled from clinical routine, thus representing a real world dataset which generalizes to clinical application. The dataset contains a wide range of different pathologies, scanners, sequences and institutions."
+}

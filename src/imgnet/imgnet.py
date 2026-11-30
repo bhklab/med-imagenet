@@ -50,7 +50,7 @@ class ImgNet:
             )
 
     def query(self, valid_query: ValidQuery) -> pd.DataFrame:
-        """Query indexed datasets and optionally download selected series.
+        """Query indexed datasets and return the matching rows.
 
         Parameters
         ----------
@@ -61,6 +61,12 @@ class ImgNet:
         -------
         pd.DataFrame
             DataFrame of matched series.
+
+        Raises
+        ------
+        CollectionQueryError
+            When one or more collections fail. ``partial`` on the
+            exception holds the rows from the collections that succeeded.
         """
         results = valid_query.process(self.store)
 

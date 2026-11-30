@@ -144,6 +144,9 @@ results
 notebooks/*.tsv
 
 indexed_datasets/
+# The query regression fixture is a trimmed copy and must stay tracked.
+!tests/fixtures/index/indexed_datasets/
+!tests/fixtures/index/indexed_datasets/**
 
 temp
 temp.py
