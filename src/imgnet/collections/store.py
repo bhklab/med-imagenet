@@ -128,7 +128,18 @@ def _log_loaded_index(path: Path, record: IndexRevision | None) -> None:
 
 def _unknown_collection_message(known: list[str], name: str) -> str:
     """Build an error message with optional fuzzy name suggestions."""
-    suggestions = get_close_matches(name, known, n=5, cutoff=0.42)
+    folded = name.casefold()
+    case_match = next(
+        (candidate for candidate in known if candidate.casefold() == folded),
+        None,
+    )
+
+    # Case-only differences lose to difflib, so an exact casefold hit wins.
+    if case_match is not None:
+        suggestions = [case_match]
+    else:
+        suggestions = get_close_matches(name, known, n=5, cutoff=0.42)
+
     parts = [f"Unknown collection {name!r}."]
     if suggestions:
         parts.append("Did you mean: " + ", ".join(suggestions) + "?")
