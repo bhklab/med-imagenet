@@ -1,0 +1,27 @@
+{
+  "collections": [
+    "4D-Lung"
+  ],
+  "modalities": [
+    "CT",
+    "RTSTRUCT"
+  ],
+  "rules": [
+    {
+      "kind": "condition",
+      "modality": "RTSTRUCT",
+      "tag": "ROINames",
+      "value": "Tumor",
+      "comparison": "=="
+    }
+  ],
+  "file_type": null,
+  "index": {
+    "path": "/home/user/.local/share/med-imagenet/indexed_datasets",
+    "repo_id": "bhklab2026/med-image-index",
+    "commit_sha": "a2ef215e876d8c4fcfd327abeb8d916e7d70d522",
+    "commit_title": "fix: CancerVerse index file structure",
+    "downloaded_at": "2026-11-30T16:37:56Z",
+    "requested_revision": null
+  }
+}

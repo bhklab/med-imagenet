@@ -1,0 +1,9 @@
+imgnet              0.4.2
+Python              3.13.18
+med-imagetools      2.16.0
+idc-index           0.11.14
+IDC data version    v23
+Index repo          bhklab2026/med-image-index
+Index path          /home/user/.local/share/med-imagenet/indexed_datasets
+Index commit        a2ef215e876d8c4fcfd327abeb8d916e7d70d522 (fix: CancerVerse index file structure)
+Index downloaded    2026-11-30T16:37:56Z

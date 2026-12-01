@@ -1,2 +1,7 @@
 nav:
   - Getting Started: index.md
+  - Querying: querying.md
+  - Reproducibility: reproducibility.md
+  - Output files: outputs.md
+  - Errors: errors.md
+  - Python API: python.md
