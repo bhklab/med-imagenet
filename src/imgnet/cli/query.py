@@ -1,4 +1,5 @@
 import json
+import shlex
 from pathlib import Path
 
 import click
@@ -103,7 +104,8 @@ def _render_examples(examples: list[tuple[str, list[str]]]) -> str:
     """
     blocks: list[str] = []
     for title, args in examples:
-        command = "imgnet query " + " ".join(args)
+        # Quote for a POSIX shell, so the printed line can be pasted as is.
+        command = shlex.join(["imgnet", "query", *args])
         blocks.append(f"\b\n  # {title}\n  {command}")
     return "\n\n".join(blocks)
 
