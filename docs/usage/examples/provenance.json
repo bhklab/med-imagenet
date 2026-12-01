@@ -1,0 +1,50 @@
+{
+  "created_at": "2026-12-01T15:11:51Z",
+  "updated_at": "2026-12-01T15:12:02Z",
+  "environment": {
+    "imgnet": "0.4.2",
+    "python": "3.13.18",
+    "med-imagetools": "2.16.0",
+    "idc-index": "0.11.14",
+    "idc_data_version": "v23",
+    "index": {
+      "path": "/home/user/.local/share/med-imagenet/indexed_datasets",
+      "repo_id": "bhklab2026/med-image-index",
+      "commit_sha": "a2ef215e876d8c4fcfd327abeb8d916e7d70d522",
+      "commit_title": "fix: CancerVerse index file structure",
+      "downloaded_at": "2026-11-30T16:37:56Z",
+      "requested_revision": null
+    }
+  },
+  "manifest": "/home/user/project/query_results/query_results.csv",
+  "autopipeline": {
+    "class": "imgtools.autopipeline.Autopipeline",
+    "explicit_arguments": [
+      "input_directory",
+      "output_directory"
+    ],
+    "effective_defaults": {
+      "crawl_directory": "None",
+      "output_filename_format": "{SampleNumber}__{PatientID}/{Modality}_{SeriesInstanceUID}/{ImageID}.nii.gz",
+      "existing_file_mode": "fail",
+      "update_crawl": "False",
+      "n_jobs": "None",
+      "modalities": "None",
+      "roi_match_map": "None",
+      "roi_ignore_case": "True",
+      "roi_handling_strategy": "separate",
+      "roi_allow_multi_key_matches": "True",
+      "roi_on_missing_regex": "warn",
+      "spacing": "(0.0, 0.0, 0.0)",
+      "window": "None",
+      "level": "None"
+    }
+  },
+  "collections": {
+    "4D-Lung": {
+      "file_type": "dicom",
+      "status": "completed",
+      "error": null
+    }
+  }
+}

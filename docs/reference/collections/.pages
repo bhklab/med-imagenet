@@ -1,4 +1,5 @@
 nav:
   - Store: store.md
+  - Index revision: revision.md
   - Source: source.md
   - Utils: utils.md
