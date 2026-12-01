@@ -133,7 +133,8 @@ def _query_help() -> str:
         "     not only the rule's modality.\n"
         "  5. == and != are unanchored, case-sensitive regular expressions\n"
         "     (re.search). (?i) makes them case-insensitive; ^...$ anchors\n"
-        "     them. String values must be double-quoted.\n"
+        "     them. Put text values in double quotes; only a single word\n"
+        "     of letters may be left unquoted.\n"
         "  6. < <= > >= compare numerically. Text that holds a number is\n"
         "     parsed; non-numeric text does not match.\n"
         "  7. Null or missing columns never match any operator, including !=.\n"
@@ -363,7 +364,6 @@ def query(
     else:
         output_path = Path.cwd() / "query_results"
         logger.warning(f"No output path provided, using: {output_path}")
-    output_path.mkdir(exist_ok=True)
 
     store = IndexedDatasets()
     imgnet = ImgNet(output_path, store=store)
@@ -379,6 +379,9 @@ def query(
     except QueryError as exc:
         raise click.ClickException(str(exc)) from None
 
+    # Created only once there is something to write, so a failed query
+    # leaves no empty folder behind.
+    output_path.mkdir(exist_ok=True)
     csv_path = output_path / "query_results.csv"
     results.to_csv(csv_path)
     _write_query_metadata(
