@@ -114,3 +114,39 @@ def test_present_index_without_a_record_is_unknown(
     assert result.exit_code == 0, result.output
     assert "unknown" in result.output
     assert "not downloaded" not in result.output
+
+
+def _assert_aligned(output: str) -> None:
+    """Every line is a 20-column label followed by its value."""
+    for line in output.splitlines():
+        label, value = line[:20], line[20:]
+        assert label.strip(), line
+        assert ":" not in label, line
+        assert value and not value.startswith(" "), line
+
+
+@pytest.mark.parametrize(
+    "case", ["unknown_commit", "not_downloaded", "idc_unavailable"]
+)
+def test_every_info_line_uses_the_label_column(
+    case: str,
+    runner: CliRunner,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _forbid_network(monkeypatch)
+    if case == "not_downloaded":
+        monkeypatch.setenv("IMGNET_INDEX_DIR", str(tmp_path))
+    else:
+        dest = tmp_path / "index"
+        shutil.copytree(FIXTURE_INDEX, dest)
+        monkeypatch.setenv("IMGNET_INDEX_DIR", str(dest))
+    if case == "idc_unavailable":
+        monkeypatch.setattr(
+            "imgnet.utils.environment.idc_data_version", lambda: None
+        )
+
+    result = runner.invoke(cli, ["info"])
+
+    assert result.exit_code == 0, result.output
+    _assert_aligned(result.output)

@@ -33,10 +33,7 @@ def _echo_human(details: dict[str, object]) -> None:
     click.echo(_line("idc-index", _display(details["idc-index"])))
 
     idc_version = details["idc_data_version"]
-    if idc_version is None:
-        click.echo("IDC data version: unavailable")
-    else:
-        click.echo(_line("IDC data version", str(idc_version)))
+    click.echo(_line("IDC data version", _display(idc_version)))
 
     repo_id = index["repo_id"] or INDEX_REPO_ID
     click.echo(_line("Index repo", str(repo_id)))
@@ -46,15 +43,18 @@ def _echo_human(details: dict[str, object]) -> None:
     # reads the revision file, so a missing folder stays missing.
     if not index_path.exists():
         click.echo(
-            "Index commit: not downloaded (run 'imgnet update-index')"
+            _line("Index commit", "not downloaded (run 'imgnet update-index')")
         )
         return
 
     commit_sha = index["commit_sha"]
     if not commit_sha:
         click.echo(
-            "Index commit: unknown (no revision record at "
-            f"{index_path}; run 'imgnet update-index' to record it)"
+            _line(
+                "Index commit",
+                "unknown (no revision record; "
+                "run 'imgnet update-index' to record it)",
+            )
         )
         return
 

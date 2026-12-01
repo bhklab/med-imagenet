@@ -110,7 +110,7 @@ other way, `imgnet info` and every query output report the commit as
 unknown:
 
 ```text
-Index commit: unknown (no revision record at <SNAPSHOT_DIR>/indexed_datasets; run 'imgnet update-index' to record it)
+Index commit        unknown (no revision record; run 'imgnet update-index' to record it)
 ```
 
 A citable, archived copy of the index will be linked here:
