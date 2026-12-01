@@ -81,6 +81,32 @@ imgnet_output_YYYYMMDD_HHMMSS/
 │       └── ...                                     
 ```
 
+## Processed output provenance
+
+`imgnet download -p` writes `procdata/provenance.json`. The file is written
+before the first collection is processed, and rewritten after each DICOM
+collection finishes or fails, so a run that stops midway still leaves a
+record. Running `-p` again overwrites the file. It describes the latest run.
+
+The file contains:
+
+- `created_at` and `updated_at`: UTC times for the start of the run and the
+  last time the file was written
+- `environment`: imgnet, Python, med-imagetools, idc-index, and IDC data
+  versions, plus the local index revision. This is the same block
+  `imgnet info` prints
+- `manifest`: absolute path of the manifest CSV used for the run
+- `autopipeline`: the `imgtools.autopipeline.Autopipeline` class, the two
+  arguments this client passes (`input_directory` and `output_directory`),
+  and the other defaults of the installed class
+- `collections`: one entry per manifest collection. DICOM collections move
+  from `running` to `completed` or `failed`. NIfTI collections are
+  `skipped (NIfTI collections are not processed)`
+
+`med-imagetools` is not pinned. The dependency is a version range, so the
+same command can produce different NIfTI output when another 2.x release is
+installed. `provenance.json` records the version that produced the output.
+
 ## Reproducible queries: pinning the index version
 
 `imgnet update-index` with no `--revision` downloads the latest index. To
