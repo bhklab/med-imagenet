@@ -74,7 +74,10 @@ modalities; write one rule per modality instead.
 
 Put each rule in single quotes on the command line, so the shell passes
 the parentheses and double quotes through unchanged. Put text values in
-double quotes inside the rule.
+double quotes inside the rule. A value that is a single word of letters,
+such as `LUNG`, also works without quotes, but anything else (spaces,
+digits mixed with letters, `_`, or regular-expression characters such as
+`(?i)` and `^`) needs them.
 
 ### Operators
 

@@ -114,3 +114,20 @@ def test_printed_examples_pass_bash_syntax_check(runner: CliRunner) -> None:
             check=False,
         )
         assert check.returncode == 0, f"{command}\n{check.stderr}"
+
+
+def test_help_describes_unquoted_values_as_the_grammar_accepts(
+    runner: CliRunner,
+) -> None:
+    """A bare word of letters parses; anything else needs double quotes."""
+    from lark.exceptions import UnexpectedInput
+
+    from imgnet.query import parse_rule_node
+
+    assert parse_rule_node("CT(BodyPartExamined==LUNG)").value == "LUNG"
+    with pytest.raises(UnexpectedInput):
+        parse_rule_node("CT(BodyPartExamined==LUNG_CT)")
+
+    result = runner.invoke(cli, ["query", "--help"], terminal_width=500)
+    assert "must be double-quoted" not in result.output
+    assert "single word" in result.output
