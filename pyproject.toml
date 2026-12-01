@@ -1,7 +1,7 @@
 [project]
 name = "med-imagenet"
 version = "0.4.2"
-description = ""
+description = "A standardized index of AI-ready medical imaging datasets"
 authors = [
     { name = "Joshua Siraj", email = "joshua.siraj@uhn.ca" },
     { name = "Declan Korda", email = "dkorda@protonmail.com" }

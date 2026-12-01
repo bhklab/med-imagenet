@@ -1,4 +1,4 @@
-# Med-ImageNet: A Standardized Resource for AI-Ready Oncology Imaging
+# Med-ImageNet: A Standardized Index of AI-Ready Medical Imaging Datasets
 
 [![GitHub Release](https://img.shields.io/github/v/release/bhklab/med-imagenet)](https://github.com/bhklab/med-imagenet/releases/latest)
 [![CI tests](https://github.com/bhklab/med-imagenet/actions/workflows/main.yaml/badge.svg)](https://github.com/bhklab/med-imagenet/actions/workflows/main.yaml)
@@ -9,9 +9,9 @@
 
 ## Core Features
 
-Med-ImageNet is an open-source platform that transforms heterogeneous
-cancer imaging collections into harmonized, AI-ready resources for
-oncology research. It provides tools to **query**, **download**, and
+Med-ImageNet is an open-source platform that indexes heterogeneous public
+medical imaging collections and turns them into AI-ready resources for
+research. It provides tools to **query**, **download**, and
 **preprocess** medical imaging datasets from public and user-provided
 sources through a unified Python interface.
 

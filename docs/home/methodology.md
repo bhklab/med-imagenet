@@ -2,8 +2,8 @@
 
 ## Overview
 
-Med-ImageNet addresses the gap between raw, heterogeneous public oncology
-imaging and the harmonized, well-documented datasets that AI practitioners
+Med-ImageNet addresses the gap between raw, heterogeneous public medical
+imaging and the well-documented, AI-ready datasets that AI practitioners
 need. This page describes the principles and processes that guide data
 collection, curation, and publication.
 
