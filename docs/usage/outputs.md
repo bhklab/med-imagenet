@@ -17,7 +17,8 @@ query_results/
 └── valid_query_schema.json   # JSON Schema of valid_query.json
 ```
 
-When a query fails, no files are written, unless you pass `--keep-going`
+When a query fails, nothing is written, not even the folder, unless you
+pass `--keep-going`
 (see [Querying](querying.md#when-a-collection-fails)).
 
 ### `query_results.csv`
