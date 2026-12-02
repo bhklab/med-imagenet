@@ -20,9 +20,8 @@ from imgnet.download.utils import (
 from imgnet.loggers import logger, tqdm_logging_redirect
 from imgnet.utils import RemoteArchive, get_idc_client
 
-
 os.environ["HF_HUB_DISABLE_XET"] = "1"
-from huggingface_hub import hf_hub_url, snapshot_download, HfApi
+from huggingface_hub import HfApi, hf_hub_url, snapshot_download
 
 
 def _url_relative_path(url: str) -> PurePosixPath:
@@ -606,13 +605,13 @@ class GitHubDownloader(BaseDownloader):
         self.repo_id = repo_id
         self._api_base = "https://api.github.com/repos"
         self._raw_base = "https://raw.githubusercontent.com"
-        self._cache = {}  # Simple cache for API responses
+        self._cache: dict[str, Any] = {}  # Simple cache for API responses
 
     def download(
         self,
         output_path: Path,
         instance_ids: list[str] | None = None,
-        **kwargs: Any,
+        **kwargs: Any,  # noqa: ANN401
     ) -> None:
         """Download from GitHub repository."""
 
@@ -672,18 +671,20 @@ class GitHubDownloader(BaseDownloader):
                 total_size = int(response.headers.get("content-length", 0))
 
                 # Download with progress
-                with open(local_file_path, "wb") as f:
-                    with tqdm(
+                with (
+                    local_file_path.open("wb") as f,
+                    tqdm(
                         total=total_size,
                         unit="B",
                         unit_scale=True,
                         desc=f"Downloading {Path(file_path).name}",
                         leave=False,
-                    ) as pbar:
-                        for chunk in response.iter_content(chunk_size=8192):
-                            if chunk:
-                                f.write(chunk)
-                                pbar.update(len(chunk))
+                    ) as pbar,
+                ):
+                    for chunk in response.iter_content(chunk_size=8192):
+                        if chunk:
+                            f.write(chunk)
+                            pbar.update(len(chunk))
 
             except requests.exceptions.RequestException as e:
                 logger.error(f"Failed to download {file_path}: {e}")
@@ -801,10 +802,10 @@ class GitHubDownloader(BaseDownloader):
 
 
 class CompositeDownloader(BaseDownloader):
-    def __init__(self, downloaders: list[BaseDownloader]):
+    def __init__(self, downloaders: list[BaseDownloader]) -> None:
         self.downloaders = downloaders
-        self._size = None
-        self._members = None
+        self._size: float | None = None
+        self._members: list[str] | None = None
 
     @property
     def members(self) -> list[str]:
@@ -827,7 +828,7 @@ class CompositeDownloader(BaseDownloader):
         self,
         output_path: Path,
         instance_ids: list[str] | None = None,
-        **kwargs: Any,
+        **kwargs: Any,  # noqa: ANN401
     ) -> None:
         """
         Download from all sources.
@@ -842,7 +843,7 @@ class CompositeDownloader(BaseDownloader):
         else:
             for downloader in self.downloaders:
                 members = downloader.members
-                ids = [id for id in instance_ids if id in members]
+                ids = [i for i in instance_ids if i in members]
                 logger.info(
                     f"members for {type(self.downloaders)}: \n {members}"
                 )

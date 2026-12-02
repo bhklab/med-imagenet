@@ -111,7 +111,7 @@ def download(
     path = Path(manifest)
     if path.is_file():
         with path.open("r") as f:
-            manifest = pd.read_csv(f)
+            manifest_df = pd.read_csv(f)
         logger.info(f"Downloading from manifest file: {path}")
     else:
         # valid_query = ValidQuery.from_token(manifest)
@@ -131,7 +131,7 @@ def download(
     srcdata_path.mkdir(exist_ok=True, parents=True)
 
     imgnet = ImgNet(srcdata_path, store=store)
-    imgnet.download(manifest)
+    imgnet.download(manifest_df)
 
     if process:
         import shutil
@@ -150,7 +150,7 @@ def download(
         # Classify every collection first so a crash mid-run still leaves
         # DICOM entries as "running" and NIfTI entries as skipped.
         collection_names = [
-            str(name) for name in manifest["Collection"].unique()
+            str(name) for name in manifest_df["Collection"].unique()
         ]
         provenance_path = procdata_path / "provenance.json"
         record = new_provenance(

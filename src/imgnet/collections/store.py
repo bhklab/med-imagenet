@@ -29,7 +29,6 @@ from imgnet.collections.source import (
     FileType,
     SourceConfig,
     TCIASource,
-
     source_adapter,
 )
 from imgnet.collections.utils import (
@@ -37,10 +36,7 @@ from imgnet.collections.utils import (
     _fetch_collection_description_tcia,
 )
 from imgnet.download import BaseDownloader, HuggingFaceDownloader
-
 from imgnet.loggers import logger, tqdm_logging_redirect
-
-from imgnet.utils import get_idc_client
 
 
 def _download_index(path: Path, revision: str | None) -> None:
@@ -453,9 +449,7 @@ class Collection:
         try:
             return self.downloader.size
         except Exception as e:
-            logger.error(
-                f"Error getting size for collection {self.name}: {e}"
-            )
+            logger.error(f"Error getting size for collection {self.name}: {e}")
             return 0.0
 
     @functools.cached_property
@@ -488,7 +482,9 @@ class Collection:
             )
             supported_tags[modality].update(subset.columns.tolist())
 
-        return {modality: list(tags) for modality, tags in supported_tags.items()}
+        return {
+            modality: list(tags) for modality, tags in supported_tags.items()
+        }
 
     @functools.cached_property
     def sample_counts(self) -> SampleCounts:
@@ -528,7 +524,9 @@ class Collection:
 
         narrow = self.read_index_rows(modalities=None, columns=cols)
         if "Modality" in narrow.columns:
-            summary["Modalities"] = narrow["Modality"].dropna().unique().tolist()
+            summary["Modalities"] = (
+                narrow["Modality"].dropna().unique().tolist()
+            )
         else:
             summary["Modalities"] = []
         if "BodyPartExamined" in narrow.columns:

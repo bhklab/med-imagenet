@@ -1,6 +1,6 @@
 # Imports remain the same
 import contextlib
-import datetime
+import datetime as dt
 from pathlib import Path
 from typing import Optional
 
@@ -145,7 +145,7 @@ class TimeStamper:
 
     def __init__(self, fmt: str = "%Y-%m-%dT%H:%M:%S%z") -> None:
         self.fmt = fmt
-        self.tz = datetime.datetime.now().astimezone().tzinfo
+        self.tz = dt.datetime.now().astimezone().tzinfo
         self._last_timestamp: str | None = None
 
     def __call__(
@@ -174,7 +174,7 @@ class TimeStamper:
             msg = "event_dict must be a dictionary"
             raise TypeError(msg)
 
-        now = datetime.datetime.now(self.tz)
+        now = dt.datetime.now(self.tz)
         current_timestamp = now.strftime(self.fmt)
 
         if current_timestamp != self._last_timestamp:
