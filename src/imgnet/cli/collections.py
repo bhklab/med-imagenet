@@ -15,6 +15,17 @@ _console = Console(force_terminal=True, color_system="truecolor")
 
 from imgnet.collections.store import IndexedDatasets
 
+SAMPLE_NOTE = (
+    "Sample: one scan, or one multi-sequence case, with the annotations "
+    "linked to it; the unit a query returns. Annotated: samples with at "
+    "least one segmentation or RTSTRUCT. Patients: — when the source "
+    "publishes no patient IDs."
+)
+
+
+def _count(value: int | None) -> str:
+    return "—" if value is None else f"{value:,}"
+
 
 def _build_collection_info_payload(
     store: IndexedDatasets, collection: str, *, include_tags: bool
@@ -27,11 +38,15 @@ def _build_collection_info_payload(
     body_parts = summ.get("BodyPartsExamined", [])
     if not isinstance(body_parts, list):
         body_parts = [str(body_parts)]
+    counts = col.sample_counts
     payload: dict = {
         "collection": collection,
         "file_type": str(summ["File Type"]),
         "source": str(summ["Source"]),
         "rows": len(col.index),
+        "patients": counts["Patients"],
+        "samples": counts["Samples"],
+        "annotated_samples": counts["AnnotatedSamples"],
         "size_gb": float(summ["Size"]),
         "modalities": modalities,
         "body_parts_examined": body_parts,
@@ -46,12 +61,17 @@ def _print_collection_overview(store: IndexedDatasets, collection: str) -> None:
     data = _build_collection_info_payload(
         store, collection, include_tags=False
     )
-    table = Table(title=f"Collection: {data['collection']}")
+    table = Table(
+        title=f"Collection: {data['collection']}",
+        caption=fill(SAMPLE_NOTE, width=100),
+    )
     table.add_column("Field", justify="left", style="cyan")
     table.add_column("Value", justify="left")
     table.add_row("File type", data["file_type"])
     table.add_row("Source", data["source"])
-    table.add_row("Rows", str(data["rows"]))
+    table.add_row("Patients", _count(data["patients"]))
+    table.add_row("Samples", _count(data["samples"]))
+    table.add_row("Annotated samples", _count(data["annotated_samples"]))
     table.add_row("Size (est.)", f"{data['size_gb']:.2f} GB")
     table.add_row(
         "Modalities",
@@ -86,11 +106,13 @@ def _print_supported_query_tags(store: IndexedDatasets, collection: str) -> None
 
 
 def _print_collections_summary(store: IndexedDatasets, update: bool) -> None:
-    table = Table(title="Collections Summary")
+    table = Table(title="Collections Summary", caption=SAMPLE_NOTE)
     table.add_column("Collection", justify="left")
     table.add_column("BodyPartsExamined", justify="left")
     table.add_column("Modalities", justify="left")
-    table.add_column("Images", justify="right")
+    table.add_column("Patients", justify="right")
+    table.add_column("Samples", justify="right")
+    table.add_column("Annotated", justify="right")
     table.add_column("Size", justify="right")
     table.add_column("File Type", justify="left")
     table.add_column("Source", justify="left")
@@ -101,7 +123,9 @@ def _print_collections_summary(store: IndexedDatasets, update: bool) -> None:
             collection,
             ", ".join(info["BodyPartsExamined"]),
             ", ".join(info["Modalities"]),
-            f"{info['Images']}",
+            _count(info.get("Patients")),
+            _count(info.get("Samples")),
+            _count(info.get("AnnotatedSamples")),
             f"{info['Size']} GB",
             f"{info['File Type']}",
             f"{info['Source']}",
@@ -111,50 +135,51 @@ def _print_collections_summary(store: IndexedDatasets, update: bool) -> None:
 
 
 def _aggregate_index_stats(collection_db: dict) -> dict:
-    """Compute aggregate statistics across all collections."""
-    total_images = 0
+    """Compute aggregate statistics across all collections.
+
+    ``modality_samples`` adds up each collection's per-modality sample
+    counts. Summing a collection's total for every modality it contains
+    would count every sample once per modality.
+    """
+    total_samples = 0
+    total_annotated = 0
     total_size = 0.0
-    modality_images: Counter[str] = Counter()
+    modality_samples: Counter[str] = Counter()
     modality_collections: Counter[str] = Counter()
-    bodypart_images: Counter[str] = Counter()
-    bodypart_collections: Counter[str] = Counter()
     source_counts: Counter[str] = Counter()
     filetype_counts: Counter[str] = Counter()
-    source_images: Counter[str] = Counter()
-    filetype_images: Counter[str] = Counter()
+    source_samples: Counter[str] = Counter()
+    filetype_samples: Counter[str] = Counter()
 
     for _name, info in collection_db.items():
-        images = info.get("Images", 0)
-        total_images += images
+        samples = info.get("Samples", 0)
+        total_samples += samples
+        total_annotated += info.get("AnnotatedSamples", 0)
         total_size += info.get("Size", 0.0)
 
         source = info.get("Source", "UNKNOWN")
         source_counts[source] += 1
-        source_images[source] += images
+        source_samples[source] += samples
 
         ftype = info.get("File Type", "UNKNOWN")
         filetype_counts[ftype] += 1
-        filetype_images[ftype] += images
+        filetype_samples[ftype] += samples
 
+        modality_samples.update(info.get("SamplesByModality", {}))
         for mod in info.get("Modalities", []):
-            modality_images[mod] += images
             modality_collections[mod] += 1
-        for bp in info.get("BodyPartsExamined", []):
-            bodypart_images[bp] += images
-            bodypart_collections[bp] += 1
 
     return {
         "total_collections": len(collection_db),
-        "total_images": total_images,
+        "total_samples": total_samples,
+        "total_annotated": total_annotated,
         "total_size": total_size,
-        "modality_images": modality_images,
+        "modality_samples": modality_samples,
         "modality_collections": modality_collections,
-        "bodypart_images": bodypart_images,
-        "bodypart_collections": bodypart_collections,
         "source_counts": source_counts,
-        "source_images": source_images,
+        "source_samples": source_samples,
         "filetype_counts": filetype_counts,
-        "filetype_images": filetype_images,
+        "filetype_samples": filetype_samples,
     }
 
 
@@ -179,7 +204,7 @@ def _distribution_table(
     color: str = "green",
     top_n: int = 15,
     label_header: str = "Category",
-    value_header: str = "Images",
+    value_header: str = "Samples",
 ) -> Table:
     """Build a Rich table with horizontal bar chart rows."""
     table = Table(
@@ -205,14 +230,15 @@ def _render_overview(collection_db: dict) -> None:
     out = _console
 
     header = Table.grid(padding=(0, 4))
-    header.add_column(justify="center")
-    header.add_column(justify="center")
-    header.add_column(justify="center")
+    for _ in range(4):
+        header.add_column(justify="center")
     header.add_row(
         Text(f"{stats['total_collections']}", style="bold cyan")
         + Text(" collections"),
-        Text(f"{stats['total_images']:,}", style="bold cyan")
-        + Text(" images"),
+        Text(f"{stats['total_samples']:,}", style="bold cyan")
+        + Text(" samples"),
+        Text(f"{stats['total_annotated']:,}", style="bold cyan")
+        + Text(" annotated"),
         Text(f"{stats['total_size']:,.1f} GB", style="bold cyan")
         + Text(" total size"),
     )
@@ -223,9 +249,9 @@ def _render_overview(collection_db: dict) -> None:
     )
     src_table.add_column("Source", style="cyan")
     src_table.add_column("Collections", justify="right")
-    src_table.add_column("Images", justify="right")
+    src_table.add_column("Samples", justify="right")
     for src, cnt in stats["source_counts"].most_common():
-        src_table.add_row(src, str(cnt), f"{stats['source_images'][src]:,}")
+        src_table.add_row(src, str(cnt), f"{stats['source_samples'][src]:,}")
 
     ft_table = Table(
         title="File Types",
@@ -235,16 +261,16 @@ def _render_overview(collection_db: dict) -> None:
     )
     ft_table.add_column("Type", style="cyan")
     ft_table.add_column("Collections", justify="right")
-    ft_table.add_column("Images", justify="right")
+    ft_table.add_column("Samples", justify="right")
     for ft, cnt in stats["filetype_counts"].most_common():
-        ft_table.add_row(ft, str(cnt), f"{stats['filetype_images'][ft]:,}")
+        ft_table.add_row(ft, str(cnt), f"{stats['filetype_samples'][ft]:,}")
 
     out.print(Align.center(Columns([src_table, ft_table], padding=(0, 4))))
 
     out.print(Align.center(
         _distribution_table(
-            "Images by Modality",
-            stats["modality_images"],
+            "Samples by Scan Modality",
+            stats["modality_samples"],
             color="magenta",
             top_n=10,
             label_header="Modality",
@@ -263,16 +289,17 @@ def _render_overview(collection_db: dict) -> None:
     )
     size_table.add_column("Collection", style="cyan")
     size_table.add_column("Size (GB)", justify="right")
-    size_table.add_column("Images", justify="right")
+    size_table.add_column("Samples", justify="right")
     size_table.add_column("Modalities", justify="left")
     for name, info in sorted_by_size[:5]:
         size_table.add_row(
             name,
             f"{info.get('Size', 0):,.2f}",
-            f"{info['Images']:,}",
+            _count(info.get("Samples")),
             ", ".join(info.get("Modalities", [])) or "—",
         )
     out.print(Align.center(size_table))
+    out.print(Align.center(Text(fill(SAMPLE_NOTE, width=100), style="dim")))
 
 
 @click.group("collections", no_args_is_help=True)
@@ -298,8 +325,12 @@ def collections() -> None:
 def collections_summary(update: bool) -> None:
     """Display a summary of all indexed collections.
 
-    Shows basic information including collection size, image count,
-    modalities, file formats, and data sources.
+    Shows each collection's body parts, modalities, patient, sample and
+    annotated-sample counts, size, file format and data source.
+
+    A sample is one scan, or one multi-sequence case, with the annotations
+    linked to it: the unit a query returns. Patient counts are shown only
+    where the source publishes patient IDs.
 
     Use --update to rebuild the summary from the collection metadata.
     """
@@ -325,8 +356,9 @@ def collections_summary(update: bool) -> None:
 def collections_info(collection_name: str, tags: bool, as_json: bool) -> None:
     """Display detailed information about an indexed collection.
 
-    Shows metadata such as the data source, file format, image count,
-    modalities, body regions, and collection description.
+    Shows metadata such as the data source, file format, patient, sample
+    and annotated-sample counts, modalities, body regions, and collection
+    description.
 
     Use --tags to display the metadata fields available for filtering
     when building ImgNet queries.
@@ -359,8 +391,9 @@ def collections_overview(update: bool) -> None:
     """Display a visual overview of the ImgNet dataset index.
 
     Shows aggregate statistics across all collections, including:
-    number of collections, total images, storage size, data sources,
-    file formats, modality distributions, and largest collections.
+    number of collections, samples and annotated samples, storage size,
+    data sources, file formats, samples per scan modality, and largest
+    collections.
     """
     store = IndexedDatasets()
     collection_db = store.summary(update)

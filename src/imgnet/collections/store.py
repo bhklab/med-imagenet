@@ -11,6 +11,11 @@ import pandas as pd
 import pyarrow.dataset as ds
 from tqdm import tqdm
 
+from imgnet.collections.counts import (
+    COUNT_COLUMNS,
+    SampleCounts,
+    count_samples,
+)
 from imgnet.collections.revision import (
     INDEX_REPO_ID,
     REVISION_FILENAME,
@@ -259,17 +264,57 @@ class IndexedDatasets:
     # ---- summary ----
 
     def summary(self, update: bool = False) -> dict:
-        """Parsed ``collections_summary.json``, or ``None`` if it doesn't exist."""
+        """Return ``collections_summary.json``, building it if needed.
+
+        With ``update``, or when the file doesn't exist, every entry is
+        rebuilt, which also looks up each collection's size online. A file
+        built by an older client has no sample counts; those are computed
+        from the local Parquet files and saved back to the file.
+        """
         if not self.summary_path.exists() or update:
             logger.info(
                 "Collections summary not found or update is True. Building new summary."
             )
             collection_db = self._build_collection_db()
-            with self.summary_path.open("wb") as f:
-                f.write(orjson.dumps(collection_db))
+            self._write_summary(collection_db)
             return collection_db
         logger.info("Loading collections summary from %s.", self.summary_path)
-        return orjson.loads(self.summary_path.read_bytes())
+        collection_db = orjson.loads(self.summary_path.read_bytes())
+        if self._add_missing_sample_counts(collection_db):
+            self._write_summary(collection_db)
+        return collection_db
+
+    def _write_summary(self, collection_db: dict) -> None:
+        try:
+            self.summary_path.write_bytes(orjson.dumps(collection_db))
+        except OSError as e:
+            logger.warning(
+                "Could not save the collections summary to %s: %s",
+                self.summary_path,
+                e,
+            )
+
+    def _add_missing_sample_counts(self, collection_db: dict) -> bool:
+        """Add sample counts to entries that lack them. Returns whether any changed."""
+        local = set(self.collections)
+        missing = [
+            name
+            for name, entry in collection_db.items()
+            if name in local
+            and not SampleCounts.__required_keys__ <= entry.keys()
+        ]
+        if not missing:
+            return False
+        logger.info(
+            "Counting samples for %d collection(s) from the local index.",
+            len(missing),
+        )
+        with tqdm_logging_redirect():
+            for name in tqdm(missing, desc="Counting samples"):
+                collection_db[name].update(
+                    self.get_collection(name).sample_counts
+                )
+        return True
 
     def _build_collection_db(self) -> dict:
         collection_db = {}
@@ -445,12 +490,30 @@ class Collection:
 
         return {modality: list(tags) for modality, tags in supported_tags.items()}
 
+    @functools.cached_property
+    def sample_counts(self) -> SampleCounts:
+        """Patients, samples and annotated samples, counted from the index.
+
+        See :mod:`imgnet.collections.counts` for the definitions.
+        """
+        names = self._dataset.schema.names
+        rows = self.read_index_rows(
+            columns=[c for c in COUNT_COLUMNS if c in names]
+        )
+        return count_samples(rows, nifti=self.file_type is FileType.NIFTI)
+
     def build_summary_entry(self) -> dict:
-        """Build the summary dict for this collection (Modalities, BodyPartsExamined, Images, Size, etc.)."""
+        """Build this collection's entry in ``collections_summary.json``.
+
+        ``Images`` is the number of index rows, kept so that older clients
+        can still read the file. The counts the CLI shows are the
+        :class:`~imgnet.collections.counts.SampleCounts` keys.
+        """
         summary = {
             "Modalities": set(),
             "BodyPartsExamined": set(),
             "Images": self._dataset.count_rows(),
+            **self.sample_counts,
             "Size": self.collection_size,
             "File Type": self.file_type.value.upper(),
             "Source": self.source_config.source.upper(),

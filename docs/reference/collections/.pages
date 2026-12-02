@@ -1,5 +1,6 @@
 nav:
   - Store: store.md
   - Index revision: revision.md
+  - Sample counts: counts.md
   - Source: source.md
   - Utils: utils.md
