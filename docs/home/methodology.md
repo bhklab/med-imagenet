@@ -43,6 +43,38 @@ query links a CT to its RTSTRUCT or segmentation. The columns
 differ between collections, because each source publishes different
 metadata. Tag values are stored as published and aren't harmonised.
 
+### Scans, samples and annotations
+
+`imgnet collections summary` and `imgnet collections info` count
+patients, samples and annotated samples. The terms come from the tools
+that build the index:
+
+- A **scan** is an image. In a DICOM collection it's a series of an
+  imaging modality (CT, MR, PT, MG, CR, DX, US, NM, XA, RF, SC or OT). In a
+  NIfTI collection it's a file that the
+  [med-imagetools](https://github.com/bhklab/med-imagetools) NIfTI crawler
+  marked as a scan rather than a mask.
+- An **annotation** is a segmentation or contour drawn on a scan: a DICOM
+  SEG or RTSTRUCT series, or a NIfTI mask file.
+- A **sample** is the set of index rows that share a `SampleID`. In DICOM
+  collections, med-imagetools links each CT, MR or PET series to the
+  series that reference it (SEG, RTSTRUCT, RTDOSE, or a PET registered to
+  a CT), and each linked group is one sample. In NIfTI collections, a
+  sample is one case: its scan, or scans for multi-sequence cases, and
+  the masks linked to them by file name.
+
+The summary counts only samples that contain a scan. Reports (SR),
+treatment plans, and annotations whose scan isn't in the index also have
+a `SampleID`, but there's no image to use, so they aren't counted.
+**Annotated samples** are samples with at least one annotation.
+**Patients** are distinct `PatientID` values; the NIfTI collections
+don't publish one, so their patient count is shown as `—`.
+
+A NIfTI mask file holds one structure in some collections and many in
+others, and a DICOM SEG can hold many structures. Counting annotation
+files would therefore not compare across collections, so the summary
+counts annotated samples instead.
+
 The index is published as the Hugging Face dataset
 [`bhklab2026/med-image-index`](https://huggingface.co/datasets/bhklab2026/med-image-index).
 Every change is a commit, and the client can download any commit; see

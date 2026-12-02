@@ -15,7 +15,8 @@ fails. For every option, see the [CLI reference](../cli/imgnet.md#query).
 
 The index has one row per DICOM series or NIfTI file. Rows that share a
 `SampleID` form a **sample**. For example, a CT series and the RTSTRUCT
-drawn on it are two rows of one sample.
+drawn on it are two rows of one sample
+([how samples are formed](../home/methodology.md#scans-samples-and-annotations)).
 
 A query runs in four steps:
 

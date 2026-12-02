@@ -37,23 +37,34 @@ To download one fixed version instead, see
 
 ## 2. Browse the collections
 
-List every collection with its modalities, size and source:
+List every collection with its modalities, counts, size and source:
 
 ```console
 imgnet collections summary
 ```
 
-The output is a table with one row per collection. The first rows look
-like this:
+The output is a table with one row per collection. Three of the rows:
 
 ```text
-┏━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━┳━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━━━━━━┳━━━━━━━━━━━━━┓
-┃ Collection     ┃ BodyPartsExam… ┃ Modalities     ┃ Images ┃       Size ┃ File Type ┃ Source      ┃
-┡━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━╇━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━━━━━━╇━━━━━━━━━━━━━┩
-│ 4D-Lung        │ LUNG           │ CT, RTSTRUCT   │   6690 │  183.04 GB │ DICOM     │ TCIA        │
-│ ACRIN-6698     │ BREAST, TSPINE │ MR, SEG        │  18746 │  841.95 GB │ DICOM     │ TCIA        │
-│ AMOS           │ ABDOMEN        │ CT, MR, SEG    │    960 │   24.23 GB │ NIFTI     │ ZENODO      │
+┏━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━┳━━━━━━━━━┳━━━━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━━━━━━┳━━━━━━━━━━━━━┓
+┃ Collection          ┃ BodyPartsExamined    ┃ Modalities          ┃ Patients ┃ Samples ┃ Annotated ┃       Size ┃ File Type ┃ Source      ┃
+┡━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━╇━━━━━━━━━╇━━━━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━━━━━━╇━━━━━━━━━━━━━┩
+│ 4D-Lung             │ LUNG                 │ CT, RTSTRUCT        │       20 │   5,890 │       746 │  183.04 GB │ DICOM     │ TCIA        │
+│ ACRIN-6698          │ BREAST, TSPINE       │ MR, SEG             │      385 │  16,533 │     1,048 │  841.95 GB │ DICOM     │ TCIA        │
+│ AMOS                │ ABDOMEN              │ CT, MR, SEG         │        — │     600 │       360 │   24.23 GB │ NIFTI     │ ZENODO      │
+└─────────────────────┴──────────────────────┴─────────────────────┴──────────┴─────────┴───────────┴────────────┴───────────┴─────────────┘
 ```
+
+- **Samples** is the number of samples in the collection. A sample is one
+  scan, or one multi-sequence case, together with the segmentations and
+  RTSTRUCTs drawn on it. It's the unit a query keeps.
+- **Annotated** is the number of samples with at least one segmentation
+  or RTSTRUCT.
+- **Patients** is shown as `—` when the source doesn't publish patient
+  IDs, as for the NIfTI collections.
+
+[Scans, samples and annotations](../home/methodology.md#scans-samples-and-annotations)
+explains how they're counted.
 
 Show the details of one collection:
 
@@ -67,13 +78,13 @@ imgnet collections info 4D-Lung
 ┡━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┩
 │ File type           │ DICOM                                                                      │
 │ Source              │ TCIA                                                                       │
-│ Rows                │ 6690                                                                       │
+│ Patients            │ 20                                                                         │
+│ Samples             │ 5,890                                                                      │
+│ Annotated samples   │ 746                                                                        │
 │ Size (est.)         │ 183.04 GB                                                                  │
 │ Modalities          │ CT, RTSTRUCT                                                               │
 │ Body parts examined │ LUNG                                                                       │
 ```
-
-The counts are index rows: one row per DICOM series or NIfTI file.
 
 ## 3. Query
 
