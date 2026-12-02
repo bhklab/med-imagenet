@@ -1,6 +1,7 @@
 import json
 import shlex
 from pathlib import Path
+from typing import cast
 
 import click
 import pandas as pd
@@ -167,7 +168,7 @@ def _by_collection(results: pd.DataFrame) -> dict[str, dict[str, int]]:
     counts: dict[str, dict[str, int]] = {}
     grouped = results.groupby(["Collection", "Modality"]).size()
     for key, count in grouped.items():
-        collection, modality = key
+        collection, modality = cast("tuple[object, object]", key)
         modality_counts = counts.setdefault(str(collection), {})
         modality_counts[str(modality)] = int(count)
     return counts

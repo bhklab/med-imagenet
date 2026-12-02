@@ -172,7 +172,7 @@ class ValidQuery(BaseModel):
                 ]
         else:
             collections = list(requested_collections)
-            if collections == ["all"] or collections == ["ALL"]:
+            if collections in (["all"], ["ALL"]):
                 collections = list(supported_collections)
 
         logger.debug("Resolved collections: %s", collections)

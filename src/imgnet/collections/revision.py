@@ -74,9 +74,7 @@ def resolve_revision(
 def _commit_title(repo_id: str, sha: str) -> str | None:
     """Commit subject, or None when the hub cannot provide one."""
     try:
-        commits = list_repo_commits(
-            repo_id, repo_type="dataset", revision=sha
-        )
+        commits = list_repo_commits(repo_id, repo_type="dataset", revision=sha)
     except Exception:  # noqa: BLE001
         # The sha is already known. The title is optional metadata.
         return None
@@ -115,6 +113,4 @@ def read_index_revision(path: Path) -> IndexRevision | None:
 def write_index_revision(path: Path, record: IndexRevision) -> None:
     """Write the revision record into the indexed_datasets folder."""
     file_path = Path(path) / REVISION_FILENAME
-    file_path.write_text(
-        record.model_dump_json(indent=2), encoding="utf-8"
-    )
+    file_path.write_text(record.model_dump_json(indent=2), encoding="utf-8")
