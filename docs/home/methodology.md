@@ -122,7 +122,7 @@ The platform's architecture embodies the FAIR principles:
 | **Findable** | All collections are indexed by SeriesInstanceUID (or file path), modality, and DICOM metadata. The index is a public Hugging Face dataset in which every version is a commit. A DOI for an archived snapshot is to be assigned: `DOI: <to be assigned>`. |
 | **Accessible** | Open-source CLI and Python API; data retrieved from public archives via standard protocols (HTTPS, S3). |
 | **Interoperable** | Both DICOM and NIfTI are domain-standard formats with broad tooling support; the unified query interface abstracts over format differences so users interact with a single API regardless of source file type. Validated Pydantic schemas enforce consistent structure across heterogeneous sources. |
-| **Reusable** | Open-source software (see [License](https://github.com/bhklab/med-imagenet/blob/main/LICENSE)); commit-pinned index versions; query and processing outputs record the index commit and software versions; configurable query rules enable adaptation to diverse research questions. |
+| **Reusable** | Open-source software under the [MIT License](https://github.com/bhklab/med-imagenet/blob/main/LICENSE); commit-pinned index versions; query and processing outputs record the index commit and software versions; configurable query rules enable adaptation to diverse research questions. |
 
 [^imgtools]: Kim S, Kazmierski M, Qu K, et al. Med-ImageTools: An
     open-source Python package for robust data processing pipelines and

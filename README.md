@@ -76,4 +76,4 @@ querying, reproducibility, and output files.
 
 ## License
 
-This project uses the following license: [License](https://github.com/bhklab/med-imagenet/blob/main/LICENSE)
+Med-ImageNet is released under the [MIT License](https://github.com/bhklab/med-imagenet/blob/main/LICENSE).
