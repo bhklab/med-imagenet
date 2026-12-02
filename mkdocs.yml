@@ -35,6 +35,9 @@ markdown_extensions:
   - md_in_html
   - footnotes
 
+hooks:
+  - mkdocs_hooks/click_defaults.py
+
 plugins:
   - awesome-pages
   - redirects:

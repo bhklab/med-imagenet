@@ -193,7 +193,10 @@ def downloaders(
     monkeypatch: pytest.MonkeyPatch,
 ) -> Iterator[dict[str, BaseDownloader]]:
     def fake_hf_hub_url(
-        repo_id: str, filename: str, repo_type: str = "dataset"
+        repo_id: str,
+        filename: str,
+        repo_type: str = "dataset",
+        revision: str | None = None,
     ) -> str:
         return (source_tree / filename).resolve().as_uri()
 

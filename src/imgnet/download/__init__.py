@@ -1,13 +1,13 @@
 from .base import BaseDownloader
 from .downloaders import (
-    HuggingFaceDownloader,
-    ZenodoDownloader,
-    DropboxDownloader,
-    HttpDownloader,
-    S3Downloader,
-    IDCDownloader,
-    GitHubDownloader,
     CompositeDownloader,
+    DropboxDownloader,
+    GitHubDownloader,
+    HttpDownloader,
+    HuggingFaceDownloader,
+    IDCDownloader,
+    S3Downloader,
+    ZenodoDownloader,
 )
 
 __all__ = [

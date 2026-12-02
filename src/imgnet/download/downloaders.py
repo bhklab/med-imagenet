@@ -20,9 +20,8 @@ from imgnet.download.utils import (
 from imgnet.loggers import logger, tqdm_logging_redirect
 from imgnet.utils import RemoteArchive, get_idc_client
 
-
 os.environ["HF_HUB_DISABLE_XET"] = "1"
-from huggingface_hub import hf_hub_url, snapshot_download, HfApi
+from huggingface_hub import HfApi, hf_hub_url, snapshot_download
 
 
 def _url_relative_path(url: str) -> PurePosixPath:
@@ -138,8 +137,17 @@ def _single_url_members(url: str) -> list[str]:
 
 
 class HuggingFaceDownloader(BaseDownloader):
-    def __init__(self, repo_id: str) -> None:
+    def __init__(self, repo_id: str, revision: str | None = None) -> None:
+        """Download a Hugging Face dataset.
+
+        ``revision`` defaults to None, which is today's behaviour and what
+        collection data sources rely on. Index downloads pass a resolved
+        commit so the file listing, archive URLs, and snapshot all use the
+        same revision. Listing the latest files and then downloading
+        another revision would mix the two.
+        """
         self.repo_id = repo_id
+        self.revision = revision
 
     def download(
         self,
@@ -194,6 +202,7 @@ class HuggingFaceDownloader(BaseDownloader):
                 repo_id=self.repo_id,
                 filename=file_name,
                 repo_type="dataset",
+                revision=self.revision,
             )
             archive = RemoteArchive(
                 archive_url,
@@ -211,13 +220,15 @@ class HuggingFaceDownloader(BaseDownloader):
 
         if len(files_to_download) > 0:
             with tqdm_logging_redirect():
+                snapshot_kwargs = dict(kwargs)
+                snapshot_kwargs["revision"] = self.revision
                 snapshot_download(
                     repo_id=self.repo_id,
                     local_dir=output_path,
                     tqdm_class=_tqdm,
                     allow_patterns=files_to_download,
                     repo_type="dataset",
-                    **kwargs,
+                    **snapshot_kwargs,
                 )
 
     @property
@@ -225,7 +236,7 @@ class HuggingFaceDownloader(BaseDownloader):
         from huggingface_hub import HfApi
 
         api = HfApi()
-        info = api.dataset_info(self.repo_id)
+        info = api.dataset_info(self.repo_id, revision=self.revision)
         used_storage = info.used_storage
         if used_storage is None:
             return 0.0
@@ -238,7 +249,7 @@ class HuggingFaceDownloader(BaseDownloader):
         from huggingface_hub import HfApi
 
         api = HfApi()
-        info = api.dataset_info(self.repo_id)
+        info = api.dataset_info(self.repo_id, revision=self.revision)
         siblings = info.siblings or []
         top_level = [sibling.rfilename for sibling in siblings]
 
@@ -255,6 +266,7 @@ class HuggingFaceDownloader(BaseDownloader):
                 repo_id=self.repo_id,
                 filename=file_name,
                 repo_type="dataset",
+                revision=self.revision,
             )
             archive = RemoteArchive(
                 archive_url,
@@ -274,7 +286,7 @@ class HuggingFaceDownloader(BaseDownloader):
         """List top-level filenames in the repo without opening any archives."""
 
         api = HfApi()
-        info = api.dataset_info(self.repo_id)
+        info = api.dataset_info(self.repo_id, revision=self.revision)
         siblings = info.siblings or []
         return [sibling.rfilename for sibling in siblings]
 
@@ -593,13 +605,13 @@ class GitHubDownloader(BaseDownloader):
         self.repo_id = repo_id
         self._api_base = "https://api.github.com/repos"
         self._raw_base = "https://raw.githubusercontent.com"
-        self._cache = {}  # Simple cache for API responses
+        self._cache: dict[str, Any] = {}  # Simple cache for API responses
 
     def download(
         self,
         output_path: Path,
         instance_ids: list[str] | None = None,
-        **kwargs: Any,
+        **kwargs: Any,  # noqa: ANN401
     ) -> None:
         """Download from GitHub repository."""
 
@@ -659,18 +671,20 @@ class GitHubDownloader(BaseDownloader):
                 total_size = int(response.headers.get("content-length", 0))
 
                 # Download with progress
-                with open(local_file_path, "wb") as f:
-                    with tqdm(
+                with (
+                    local_file_path.open("wb") as f,
+                    tqdm(
                         total=total_size,
                         unit="B",
                         unit_scale=True,
                         desc=f"Downloading {Path(file_path).name}",
                         leave=False,
-                    ) as pbar:
-                        for chunk in response.iter_content(chunk_size=8192):
-                            if chunk:
-                                f.write(chunk)
-                                pbar.update(len(chunk))
+                    ) as pbar,
+                ):
+                    for chunk in response.iter_content(chunk_size=8192):
+                        if chunk:
+                            f.write(chunk)
+                            pbar.update(len(chunk))
 
             except requests.exceptions.RequestException as e:
                 logger.error(f"Failed to download {file_path}: {e}")
@@ -788,10 +802,10 @@ class GitHubDownloader(BaseDownloader):
 
 
 class CompositeDownloader(BaseDownloader):
-    def __init__(self, downloaders: list[BaseDownloader]):
+    def __init__(self, downloaders: list[BaseDownloader]) -> None:
         self.downloaders = downloaders
-        self._size = None
-        self._members = None
+        self._size: float | None = None
+        self._members: list[str] | None = None
 
     @property
     def members(self) -> list[str]:
@@ -814,7 +828,7 @@ class CompositeDownloader(BaseDownloader):
         self,
         output_path: Path,
         instance_ids: list[str] | None = None,
-        **kwargs: Any,
+        **kwargs: Any,  # noqa: ANN401
     ) -> None:
         """
         Download from all sources.
@@ -829,7 +843,7 @@ class CompositeDownloader(BaseDownloader):
         else:
             for downloader in self.downloaders:
                 members = downloader.members
-                ids = [id for id in instance_ids if id in members]
+                ids = [i for i in instance_ids if i in members]
                 logger.info(
                     f"members for {type(self.downloaders)}: \n {members}"
                 )

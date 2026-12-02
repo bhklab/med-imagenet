@@ -9,8 +9,8 @@ from pathlib import Path, PurePosixPath
 from typing import IO, cast
 from urllib.parse import urlparse
 
-import fsspec
 import aiohttp
+import fsspec
 from tqdm import tqdm
 
 from imgnet.loggers import logger
@@ -96,9 +96,7 @@ class RemoteArchive:
         return Path(urlparse(self.url).path)
 
     @contextmanager
-    def _open_archive(
-        self, *, streaming: bool = False
-    ) -> Iterator[IO[bytes]]:
+    def _open_archive(self, *, streaming: bool = False) -> Iterator[IO[bytes]]:
         """Open the archive for reading.
         ``streaming`` reads HTTP(S) bodies with one GET instead of a range
         request per block. Only sequential readers (tar) can use it; zip
@@ -301,7 +299,6 @@ class RemoteArchive:
         self._log_extract(filenames)
 
         with self._open_archive(streaming=True) as archive_obj:  # noqa: SIM117
-
             with tarfile.open(fileobj=archive_obj, mode="r|*") as tar_ref:
                 entries = (
                     (
