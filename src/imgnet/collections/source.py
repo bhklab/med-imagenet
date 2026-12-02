@@ -118,7 +118,8 @@ class CompositeSource(BaseSource):
     """A source that combines one or more other sources."""
     source: Literal["composite"] = "composite"
     sources: List[SourceConfig]  # List of any valid sources
-    # Inherits file_type, post_download, description from BaseSource
+    description: str = Field(default="")
+    # Inherits file_type and post_download from BaseSource
     
     def get_downloader(self) -> BaseDownloader:
         """Return a special CompositeDownloader."""
