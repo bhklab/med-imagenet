@@ -1,6 +1,13 @@
 # CHANGELOG
 
 
+## [0.4.3](https://github.com/bhklab/med-imagenet/compare/v0.4.2...v0.4.3) (2026-12-02)
+
+
+### Bug Fixes
+
+* **query:** numeric rules, unlisted-modality rules, error handling, comma modalities, help text ([#45](https://github.com/bhklab/med-imagenet/issues/45)) ([767b0fc](https://github.com/bhklab/med-imagenet/commit/767b0fce01deb9dbfc3dc2e98a4c160ace778583))
+
 ## [0.4.2](https://github.com/bhklab/med-imagenet/compare/v0.4.1...v0.4.2) (2026-10-28)
 
 
