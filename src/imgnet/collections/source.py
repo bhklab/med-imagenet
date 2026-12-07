@@ -104,11 +104,15 @@ class HuggingFaceSource(BaseSource):
     file_type: FileType
     source: Literal["huggingface"] = "huggingface"
     repo_id: str
+    revision: str | None = Field(
+        default=None,
+        description="Hugging Face commit SHA, tag or branch. None means the default branch.",
+    )
     post_download: list[str] = Field(default_factory=lambda: ["unzip"])
     description: str = Field(default="")
 
     def get_downloader(self) -> BaseDownloader:
-        return HuggingFaceDownloader(self.repo_id)
+        return HuggingFaceDownloader(self.repo_id, revision=self.revision)
 
 
 # The sources a CompositeSource may contain. Composites don't nest.

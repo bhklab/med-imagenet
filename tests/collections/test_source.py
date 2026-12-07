@@ -3,7 +3,11 @@
 import pydantic
 import pytest
 
-from imgnet.collections.source import CompositeSource, source_adapter
+from imgnet.collections.source import (
+    CompositeSource,
+    HuggingFaceSource,
+    source_adapter,
+)
 
 LEAF = {"source": "zenodo", "record_id": "1", "file_type": "nifti"}
 
@@ -27,6 +31,47 @@ def test_composite_keeps_its_description():
         }
     )
     assert config.description == "Two records."
+
+
+HF = {"source": "huggingface", "repo_id": "org/ds", "file_type": "nifti"}
+
+
+def test_huggingface_revision_defaults_and_round_trips() -> None:
+    missing = source_adapter.validate_python(HF)
+    assert isinstance(missing, HuggingFaceSource)
+    assert missing.revision is None
+    assert (
+        source_adapter.validate_python(
+            missing.model_dump(mode="json")
+        ).revision
+        is None
+    )
+
+    pinned = source_adapter.validate_python({**HF, "revision": "abc123"})
+    assert isinstance(pinned, HuggingFaceSource)
+    assert pinned.revision == "abc123"
+    dumped = pinned.model_dump(mode="json")
+    assert dumped["revision"] == "abc123"
+    assert source_adapter.validate_python(dumped).revision == "abc123"
+
+
+def test_huggingface_get_downloader_passes_revision() -> None:
+    source = HuggingFaceSource(
+        file_type="nifti", repo_id="org/ds", revision="abc123"
+    )
+    assert source.get_downloader().revision == "abc123"
+
+
+def test_composite_keeps_huggingface_revision() -> None:
+    config = source_adapter.validate_python(
+        {
+            "source": "composite",
+            "file_type": "nifti",
+            "sources": [{**HF, "revision": "abc123"}],
+        }
+    )
+    assert isinstance(config, CompositeSource)
+    assert config.sources[0].revision == "abc123"
 
 
 def test_composites_do_not_nest():
