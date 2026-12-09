@@ -10,10 +10,17 @@ from typing import IO, cast
 from urllib.parse import urlparse
 
 import fsspec
+import requests
 from tqdm import tqdm
 
 from imgnet.loggers import logger
 from imgnet.utils.resumable_http import ResumableHTTPReader
+from imgnet.utils.tar_headers import (
+    RangeNotSupportedError,
+    TarMemberSpan,
+    TarNeedsStreamError,
+    list_tar_members,
+)
 
 SUPPORTED_EXTENSIONS = [".zip", ".tar", ".tar.gz", ".tgz"]
 TAR_EXTENSIONS = {".tar", ".tar.gz", ".tgz"}
@@ -45,6 +52,7 @@ class RemoteArchive:
             msg = f"Invalid archive extension: {archive_extension}"
             raise ValueError(msg)
         self.archive_extension = archive_extension
+        self._tar_member_spans: list[TarMemberSpan] = []
 
     @classmethod
     def archive_extension_from(cls, path_or_url: str) -> str | None:
@@ -361,6 +369,88 @@ class RemoteArchive:
             ]
 
     def _members_tar(self) -> list[str]:
+        if self.archive_extension == ".tar":
+            listed = self._try_header_listing()
+            if listed is not None:
+                return listed
+        return self._members_tar_stream()
+
+    def _try_header_listing(self) -> list[str] | None:
+        try:
+            spans = self._header_spans()
+        except (RangeNotSupportedError, TarNeedsStreamError) as exc:
+            logger.info(
+                f"{self.name} cannot be listed from headers ({exc}); "
+                "streaming it"
+            )
+            return None
+
+        self._tar_member_spans = spans
+        return [
+            f"{self.stem}/{self._relative_member(span.name)}"
+            for span in spans
+            if span.is_file
+        ]
+
+    def _header_spans(self) -> list[TarMemberSpan]:
+        if self.url.startswith(("http://", "https://")):
+            return self._http_header_spans()
+        if self.url.startswith(("s3://", "file://")):
+            return self._seekable_header_spans()
+        raise RangeNotSupportedError(self.url)
+
+    def _http_header_spans(self) -> list[TarMemberSpan]:
+        session = requests.Session()
+        try:
+            return list_tar_members(
+                lambda start, length: self._http_read_at(
+                    session, start, length
+                )
+            )
+        finally:
+            session.close()
+
+    def _http_read_at(
+        self, session: requests.Session, start: int, length: int
+    ) -> bytes:
+        if length <= 0:
+            return b""
+        end = start + length - 1
+        response = session.get(
+            self.url,
+            headers={"Range": f"bytes={start}-{end}"},
+            stream=True,
+            timeout=(10, 60),
+        )
+        try:
+            if response.status_code == 416:
+                return b""
+            if response.status_code != 206:
+                message = f"status {response.status_code}"
+                raise RangeNotSupportedError(message)
+            return response.content
+        finally:
+            response.close()
+
+    def _seekable_header_spans(self) -> list[TarMemberSpan]:
+        storage_options: dict[str, object] = {}
+        if self.url.startswith("s3://"):
+            storage_options["anon"] = True
+        with fsspec.open(
+            self.url, mode="rb", **storage_options
+        ).open() as handle:
+            remote = cast("IO[bytes]", handle)
+
+            def read_at(start: int, length: int) -> bytes:
+                try:
+                    remote.seek(start)
+                    return remote.read(length)
+                except (OSError, ValueError) as exc:
+                    raise RangeNotSupportedError(str(exc)) from exc
+
+            return list_tar_members(read_at)
+
+    def _members_tar_stream(self) -> list[str]:
         logger.warning(
             f"Listing members from tar file {self.url}, this may take a while..."
         )
