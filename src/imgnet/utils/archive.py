@@ -9,11 +9,11 @@ from pathlib import Path, PurePosixPath
 from typing import IO, cast
 from urllib.parse import urlparse
 
-import aiohttp
 import fsspec
 from tqdm import tqdm
 
 from imgnet.loggers import logger
+from imgnet.utils.resumable_http import ResumableHTTPReader
 
 SUPPORTED_EXTENSIONS = [".zip", ".tar", ".tar.gz", ".tgz"]
 TAR_EXTENSIONS = {".tar", ".tar.gz", ".tgz"}
@@ -121,16 +121,17 @@ class RemoteArchive:
         request per block. Only sequential readers (tar) can use it; zip
         needs to seek to its central directory.
         """
+        if streaming and self.url.startswith(("http://", "https://")):
+            reader = ResumableHTTPReader(self.url)
+            try:
+                yield cast("IO[bytes]", reader)
+            finally:
+                reader.close()
+            return
+
         storage_options: dict[str, object] = {}
         if self.url.startswith("s3://"):
             storage_options["anon"] = True
-        elif streaming and self.url.startswith(("http://", "https://")):
-            storage_options["block_size"] = 0
-            storage_options["client_kwargs"] = {
-                "timeout": aiohttp.ClientTimeout(
-                    total=None, sock_connect=30, sock_read=300
-                )
-            }
         with fsspec.open(
             self.url, mode="rb", **storage_options
         ).open() as remote_file:
