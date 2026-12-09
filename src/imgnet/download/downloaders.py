@@ -1,4 +1,5 @@
 import os
+from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 from typing import Any, cast
 from urllib.parse import quote, urlparse
@@ -19,9 +20,62 @@ from imgnet.download.utils import (
 )
 from imgnet.loggers import logger, tqdm_logging_redirect
 from imgnet.utils import RemoteArchive, get_idc_client
+from imgnet.utils.archive import is_split_zip_volume, split_zip_groups
 
 os.environ["HF_HUB_DISABLE_XET"] = "1"
 from huggingface_hub import HfApi, hf_hub_url, snapshot_download
+
+
+def _split_part_urls(
+    file_name: str,
+    groups: dict[str, list[str]],
+    url_for: Callable[[str], str],
+) -> list[str] | None:
+    """Return part URLs when ``file_name`` is the ``.zip`` of a split archive."""
+    part_names = groups.get(file_name)
+    if not part_names:
+        return None
+    return [url_for(part) for part in part_names]
+
+
+def _split_archive_member_ids(
+    logical_name: str,
+    groups: dict[str, list[str]],
+    url_for: Callable[[str], str],
+) -> list[str]:
+    part_names = groups.get(logical_name)
+    if not part_names:
+        return []
+    archive = RemoteArchive(
+        url_for(part_names[-1]),
+        ".zip",
+        name=PurePosixPath(logical_name).name,
+        parts=[url_for(part) for part in part_names],
+    )
+    return archive_instance_ids(logical_name, archive.members)
+
+
+def _extract_logical_split_archives(
+    groups: dict[str, list[str]],
+    present: set[str],
+    url_for: Callable[[str], str],
+    remaining: set[str],
+    output_path: Path,
+) -> set[str]:
+    extracted: set[str] = set()
+    for logical_name, part_names in groups.items():
+        if logical_name in present:
+            continue
+        if not remaining:
+            break
+        extracted |= _extract_archive_ids(
+            url_for(part_names[-1]),
+            logical_name,
+            remaining,
+            output_path,
+            parts=[url_for(part) for part in part_names],
+        )
+    return extracted
 
 
 def _url_relative_path(url: str) -> PurePosixPath:
@@ -37,6 +91,7 @@ def _extract_archive_ids(
     archive_path: str,
     instance_ids: set[str],
     output_path: Path,
+    parts: list[str] | None = None,
 ) -> set[str]:
     """Extract instance ids that belong to ``archive_path``."""
     matched = matching_instance_ids(archive_path, instance_ids)
@@ -46,6 +101,7 @@ def _extract_archive_ids(
         url,
         RemoteArchive.require_extension(archive_path),
         name=PurePosixPath(archive_path).name,
+        parts=parts,
     )
     extracted = archive.extract(
         filenames=sorted(matched), output_path=output_path
@@ -149,7 +205,7 @@ class HuggingFaceDownloader(BaseDownloader):
         self.repo_id = repo_id
         self.revision = revision
 
-    def download(
+    def download(  # noqa: PLR0912
         self,
         output_path: Path,
         instance_ids: list[str] | None = None,
@@ -158,6 +214,7 @@ class HuggingFaceDownloader(BaseDownloader):
         """Download from Hugging Face. Here instance_ids is a list of filenames to download."""
 
         archives_needed: dict[str, set[str]] = {}
+        split_groups: dict[str, list[str]] = {}
 
         if instance_ids is None:
             logger.info(
@@ -171,14 +228,22 @@ class HuggingFaceDownloader(BaseDownloader):
             )
             files_to_download = []
             remaining = set(instance_ids)
+            top_level = self._top_level_members
+            split_groups = split_zip_groups(top_level)
 
-            for file_name in self._top_level_members:
+            for file_name in top_level:
                 if file_name in remaining:
                     files_to_download.append(file_name)
                     remaining.discard(file_name)
                     continue
 
-                if RemoteArchive.is_supported_archive(file_name) and remaining:
+                if is_split_zip_volume(file_name):
+                    continue
+
+                if (
+                    file_name in split_groups
+                    or RemoteArchive.is_supported_archive(file_name)
+                ):
                     archive_path = PurePosixPath(
                         RemoteArchive.strip_extension(file_name)
                     )
@@ -193,20 +258,38 @@ class HuggingFaceDownloader(BaseDownloader):
 
                     remaining -= matched
 
+            for logical_name, _part_names in split_groups.items():
+                if logical_name in top_level:
+                    continue
+                archive_path = PurePosixPath(
+                    RemoteArchive.strip_extension(logical_name)
+                )
+                matched = {
+                    instance_id
+                    for instance_id in remaining
+                    if _contains_subpath(instance_id, archive_path)
+                }
+                if matched:
+                    archives_needed[logical_name] = matched
+                    remaining -= matched
+
             if remaining:
                 msg = f"Instance IDs {sorted(remaining)} not found in Hugging Face repository {self.repo_id}"
                 logger.warning(msg)
 
-        for file_name, instance_paths in archives_needed.items():
-            archive_url = hf_hub_url(
+        def hf_file_url(name: str) -> str:
+            return hf_hub_url(
                 repo_id=self.repo_id,
-                filename=file_name,
+                filename=name,
                 repo_type="dataset",
                 revision=self.revision,
             )
+
+        for file_name, instance_paths in archives_needed.items():
             archive = RemoteArchive(
-                archive_url,
+                hf_file_url(file_name),
                 RemoteArchive.require_extension(file_name),
+                parts=_split_part_urls(file_name, split_groups, hf_file_url),
             )
             extracted = archive.extract(
                 filenames=sorted(instance_paths), output_path=output_path
@@ -252,24 +335,40 @@ class HuggingFaceDownloader(BaseDownloader):
         info = api.dataset_info(self.repo_id, revision=self.revision)
         siblings = info.siblings or []
         top_level = [sibling.rfilename for sibling in siblings]
+        groups = split_zip_groups(top_level)
 
-        members: list[str] = []
-        for file_name in top_level:
-            if not RemoteArchive.is_supported_archive(file_name):
-                members.append(file_name)
-                continue
-
-            # Keep the archive itself as a member (so you can still request it directly).
-            members.append(file_name)
-
-            archive_url = hf_hub_url(
+        def hf_file_url(name: str) -> str:
+            return hf_hub_url(
                 repo_id=self.repo_id,
-                filename=file_name,
+                filename=name,
                 repo_type="dataset",
                 revision=self.revision,
             )
+
+        members: list[str] = []
+        listed_splits: set[str] = set()
+        for file_name in top_level:
+            if is_split_zip_volume(file_name):
+                members.append(file_name)
+                continue
+            members.append(file_name)
+            if file_name in groups:
+                listed_splits.add(file_name)
+                try:
+                    members.extend(
+                        _split_archive_member_ids(
+                            file_name, groups, hf_file_url
+                        )
+                    )
+                except Exception as e:  # noqa: BLE001
+                    logger.warning(
+                        f"Failed to list members of {file_name}: {e}"
+                    )
+                continue
+            if not RemoteArchive.is_supported_archive(file_name):
+                continue
             archive = RemoteArchive(
-                archive_url,
+                hf_file_url(file_name),
                 RemoteArchive.require_extension(file_name),
             )
             try:
@@ -278,6 +377,20 @@ class HuggingFaceDownloader(BaseDownloader):
                 )
             except Exception as e:  # noqa: BLE001
                 logger.warning(f"Failed to list members of {file_name}: {e}")
+
+        for logical_name in groups:
+            if logical_name in listed_splits:
+                continue
+            try:
+                members.extend(
+                    _split_archive_member_ids(
+                        logical_name, groups, hf_file_url
+                    )
+                )
+            except Exception as e:  # noqa: BLE001
+                logger.warning(
+                    f"Failed to list members of {logical_name}: {e}"
+                )
 
         return members
 
@@ -305,6 +418,10 @@ class ZenodoDownloader(BaseDownloader):
         """Download files from Zenodo. Here instance_ids is a list of filenames to download."""
         output_path.mkdir(parents=True, exist_ok=True)
         files = self.files_info
+        groups = split_zip_groups([file_info["key"] for file_info in files])
+        file_urls = {
+            file_info["key"]: file_info["links"]["self"] for file_info in files
+        }
 
         if instance_ids is None:
             files_to_download = files
@@ -325,13 +442,35 @@ class ZenodoDownloader(BaseDownloader):
                     remaining.remove(file_name)
                     continue
 
-                if RemoteArchive.is_supported_archive(file_name) and remaining:
+                if is_split_zip_volume(file_name):
+                    continue
+
+                if file_name in groups and remaining:
+                    remaining -= _extract_archive_ids(
+                        file_urls[groups[file_name][-1]],
+                        file_name,
+                        remaining,
+                        output_path,
+                        parts=[file_urls[part] for part in groups[file_name]],
+                    )
+                elif (
+                    RemoteArchive.is_supported_archive(file_name) and remaining
+                ):
                     remaining -= _extract_archive_ids(
                         file_info["links"]["self"],
                         file_name,
                         remaining,
                         output_path,
                     )
+
+            file_keys = {file_info["key"] for file_info in files}
+            remaining -= _extract_logical_split_archives(
+                groups,
+                file_keys,
+                file_urls.__getitem__,
+                remaining,
+                output_path,
+            )
 
             if remaining:
                 msg = f"Instance IDs {sorted(remaining)} not found in Zenodo record {self.record_id}"
@@ -365,11 +504,26 @@ class ZenodoDownloader(BaseDownloader):
     @property
     def members(self) -> list[str]:
         updated_file_names = []
+        files = self.files_info
+        groups = split_zip_groups([file_info["key"] for file_info in files])
+        file_urls = {
+            file_info["key"]: file_info["links"]["self"] for file_info in files
+        }
 
-        for file_info in self.files_info:
+        listed_splits: set[str] = set()
+        for file_info in files:
             file_name = file_info["key"]
             updated_file_names.append(file_name)
-            if RemoteArchive.is_supported_archive(file_name):
+            if is_split_zip_volume(file_name):
+                continue
+            if file_name in groups:
+                listed_splits.add(file_name)
+                updated_file_names.extend(
+                    _split_archive_member_ids(
+                        file_name, groups, file_urls.__getitem__
+                    )
+                )
+            elif RemoteArchive.is_supported_archive(file_name):
                 archive = RemoteArchive(
                     file_info["links"]["self"],
                     RemoteArchive.require_extension(file_name),
@@ -378,6 +532,15 @@ class ZenodoDownloader(BaseDownloader):
                 updated_file_names.extend(
                     archive_instance_ids(file_name, archive.members)
                 )
+
+        for logical_name in groups:
+            if logical_name in listed_splits:
+                continue
+            updated_file_names.extend(
+                _split_archive_member_ids(
+                    logical_name, groups, file_urls.__getitem__
+                )
+            )
 
         return list(dict.fromkeys(updated_file_names))
 
@@ -459,6 +622,11 @@ class S3Downloader(BaseDownloader):
         output_path.mkdir(parents=True, exist_ok=True)
         all_bucket_files = self.fs.find(self.bucket_name)
         files_to_download = all_bucket_files
+        key_urls = {
+            self._object_key(file_path): f"s3://{file_path}"
+            for file_path in all_bucket_files
+        }
+        groups = split_zip_groups(list(key_urls))
 
         if instance_ids is not None:
             remaining = set(instance_ids)
@@ -478,13 +646,35 @@ class S3Downloader(BaseDownloader):
                     remaining.discard(file_name)
                     continue
 
-                if RemoteArchive.is_supported_archive(key) and remaining:
+                if is_split_zip_volume(key):
+                    continue
+
+                if key in groups and remaining:
+                    remaining -= _extract_archive_ids(
+                        key_urls[groups[key][-1]],
+                        key,
+                        remaining,
+                        output_path,
+                        parts=[key_urls[part] for part in groups[key]],
+                    )
+                elif RemoteArchive.is_supported_archive(key) and remaining:
                     remaining -= _extract_archive_ids(
                         f"s3://{file_path}",
                         key,
                         remaining,
                         output_path,
                     )
+
+            remaining -= _extract_logical_split_archives(
+                groups,
+                {
+                    self._object_key(file_path)
+                    for file_path in all_bucket_files
+                },
+                key_urls.__getitem__,
+                remaining,
+                output_path,
+            )
 
             if remaining:
                 msg = f"Instance IDs {sorted(remaining)} not found in S3 bucket {self.bucket_name}"
@@ -520,10 +710,26 @@ class S3Downloader(BaseDownloader):
     @property
     def members(self) -> list[str]:
         expanded_members: list[str] = []
-        for file_path in self.fs.find(self.bucket_name):
+        paths = self.fs.find(self.bucket_name)
+        key_urls = {
+            self._object_key(file_path): f"s3://{file_path}"
+            for file_path in paths
+        }
+        groups = split_zip_groups(list(key_urls))
+        listed_splits: set[str] = set()
+        for file_path in paths:
             key = self._object_key(file_path)
             expanded_members.append(key)
-            if RemoteArchive.is_supported_archive(key):
+            if is_split_zip_volume(key):
+                continue
+            if key in groups:
+                listed_splits.add(key)
+                expanded_members.extend(
+                    _split_archive_member_ids(
+                        key, groups, key_urls.__getitem__
+                    )
+                )
+            elif RemoteArchive.is_supported_archive(key):
                 archive = RemoteArchive(
                     f"s3://{file_path}",
                     RemoteArchive.require_extension(key),
@@ -531,6 +737,14 @@ class S3Downloader(BaseDownloader):
                 expanded_members.extend(
                     archive_instance_ids(key, archive.members)
                 )
+        for logical_name in groups:
+            if logical_name in listed_splits:
+                continue
+            expanded_members.extend(
+                _split_archive_member_ids(
+                    logical_name, groups, key_urls.__getitem__
+                )
+            )
         return list(dict.fromkeys(expanded_members))
 
 
@@ -630,20 +844,44 @@ class GitHubDownloader(BaseDownloader):
             )
             remaining = set(instance_ids)
             files_to_download = []
+            repo_files = self._repository_files()
+            groups = split_zip_groups(repo_files)
 
-            for file_path in self._repository_files():
+            for file_path in repo_files:
                 if file_path in remaining:
                     files_to_download.append(file_path)
                     remaining.remove(file_path)
                     continue
 
-                if RemoteArchive.is_supported_archive(file_path) and remaining:
+                if is_split_zip_volume(file_path):
+                    continue
+
+                if file_path in groups and remaining:
+                    part_names = groups[file_path]
+                    remaining -= _extract_archive_ids(
+                        self._get_raw_url(part_names[-1]),
+                        file_path,
+                        remaining,
+                        output_path,
+                        parts=[self._get_raw_url(part) for part in part_names],
+                    )
+                elif (
+                    RemoteArchive.is_supported_archive(file_path) and remaining
+                ):
                     remaining -= _extract_archive_ids(
                         self._get_raw_url(file_path),
                         file_path,
                         remaining,
                         output_path,
                     )
+
+            remaining -= _extract_logical_split_archives(
+                groups,
+                set(repo_files),
+                self._get_raw_url,
+                remaining,
+                output_path,
+            )
 
             if remaining:
                 logger.warning(
@@ -778,8 +1016,26 @@ class GitHubDownloader(BaseDownloader):
             return self._cache[cache_key]
 
         expanded: list[str] = []
-        for file_path in self._repository_files():
+        repo_files = self._repository_files()
+        groups = split_zip_groups(repo_files)
+        listed_splits: set[str] = set()
+        for file_path in repo_files:
             expanded.append(file_path)
+            if is_split_zip_volume(file_path):
+                continue
+            if file_path in groups:
+                listed_splits.add(file_path)
+                try:
+                    expanded.extend(
+                        _split_archive_member_ids(
+                            file_path, groups, self._get_raw_url
+                        )
+                    )
+                except Exception as e:  # noqa: BLE001
+                    logger.warning(
+                        f"Failed to list members of {file_path}: {e}"
+                    )
+                continue
             if not RemoteArchive.is_supported_archive(file_path):
                 continue
             try:
@@ -792,6 +1048,20 @@ class GitHubDownloader(BaseDownloader):
                 )
             except Exception as e:  # noqa: BLE001
                 logger.warning(f"Failed to list members of {file_path}: {e}")
+
+        for logical_name in groups:
+            if logical_name in listed_splits:
+                continue
+            try:
+                expanded.extend(
+                    _split_archive_member_ids(
+                        logical_name, groups, self._get_raw_url
+                    )
+                )
+            except Exception as e:  # noqa: BLE001
+                logger.warning(
+                    f"Failed to list members of {logical_name}: {e}"
+                )
 
         self._cache[cache_key] = expanded
         return expanded
