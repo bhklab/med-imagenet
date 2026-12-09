@@ -271,13 +271,9 @@ class HuggingFaceDownloader(BaseDownloader):
             archive = RemoteArchive(
                 archive_url,
                 RemoteArchive.require_extension(file_name),
+                name=file_name,
             )
-            try:
-                members.extend(
-                    archive_instance_ids(file_name, archive.members)
-                )
-            except Exception as e:  # noqa: BLE001
-                logger.warning(f"Failed to list members of {file_name}: {e}")
+            members.extend(archive_instance_ids(file_name, archive.members))
 
         return members
 
@@ -373,7 +369,7 @@ class ZenodoDownloader(BaseDownloader):
                 archive = RemoteArchive(
                     file_info["links"]["self"],
                     RemoteArchive.require_extension(file_name),
-                    name=PurePosixPath(file_name).name,
+                    name=file_name,
                 )
                 updated_file_names.extend(
                     archive_instance_ids(file_name, archive.members)
@@ -527,6 +523,7 @@ class S3Downloader(BaseDownloader):
                 archive = RemoteArchive(
                     f"s3://{file_path}",
                     RemoteArchive.require_extension(key),
+                    name=key,
                 )
                 expanded_members.extend(
                     archive_instance_ids(key, archive.members)
@@ -774,16 +771,12 @@ class GitHubDownloader(BaseDownloader):
             expanded.append(file_path)
             if not RemoteArchive.is_supported_archive(file_path):
                 continue
-            try:
-                archive = RemoteArchive(
-                    self._get_raw_url(file_path),
-                    RemoteArchive.require_extension(file_path),
-                )
-                expanded.extend(
-                    archive_instance_ids(file_path, archive.members)
-                )
-            except Exception as e:  # noqa: BLE001
-                logger.warning(f"Failed to list members of {file_path}: {e}")
+            archive = RemoteArchive(
+                self._get_raw_url(file_path),
+                RemoteArchive.require_extension(file_path),
+                name=file_path,
+            )
+            expanded.extend(archive_instance_ids(file_path, archive.members))
 
         self._cache[cache_key] = expanded
         return expanded

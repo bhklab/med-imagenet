@@ -19,6 +19,16 @@ SUPPORTED_EXTENSIONS = [".zip", ".tar", ".tar.gz", ".tgz"]
 TAR_EXTENSIONS = {".tar", ".tar.gz", ".tgz"}
 
 
+class ArchiveListingError(RuntimeError):
+    """An archive's member list could not be read, so it is not usable."""
+
+    def __init__(self, archive_name: str, cause: BaseException) -> None:
+        self.archive_name = archive_name
+        self.cause = cause
+        message = f"Failed to list members of {archive_name}: {cause}"
+        super().__init__(message)
+
+
 class RemoteArchive:
     def __init__(
         self, url: str, archive_extension: str, name: str | None = None
@@ -77,6 +87,15 @@ class RemoteArchive:
 
     @property
     def members(self) -> list[str]:
+        try:
+            return self._list_members()
+        except ArchiveListingError:
+            raise
+        except Exception as exc:
+            label = f"{self.name} ({self.url})"
+            raise ArchiveListingError(label, exc) from exc
+
+    def _list_members(self) -> list[str]:
         if self.archive_extension == ".zip":
             return self._members_zip()
         if self.archive_extension in TAR_EXTENSIONS:
