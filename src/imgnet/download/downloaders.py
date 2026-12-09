@@ -292,6 +292,7 @@ class HuggingFaceDownloader(BaseDownloader):
                         url=archive_url,
                         extension=RemoteArchive.require_extension(file_name),
                         name=file_name,
+                        listing_revision=self.revision,
                     ),
                 )
             )
@@ -398,6 +399,7 @@ class ZenodoDownloader(BaseDownloader):
                                 file_name
                             ),
                             name=file_name,
+                            listing_revision=file_info.get("checksum"),
                         ),
                     )
                 )

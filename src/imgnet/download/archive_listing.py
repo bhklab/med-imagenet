@@ -27,7 +27,12 @@ class ArchiveListJob:
 
 
 def _list_one(job: ArchiveListJob) -> list[str]:
-    archive = RemoteArchive(job.url, job.extension, name=job.name)
+    archive = RemoteArchive(
+        job.url,
+        job.extension,
+        name=job.name,
+        listing_revision=job.listing_revision,
+    )
     return archive.members
 
 

@@ -15,6 +15,13 @@ import requests
 from tqdm import tqdm
 
 from imgnet.loggers import logger
+from imgnet.utils.archive_listing_cache import (
+    CachedArchiveListing,
+    listing_cache_enabled,
+    load_cached_listing,
+    resolve_listing_version,
+    store_cached_listing,
+)
 from imgnet.utils.resumable_http import ResumableHTTPReader
 from imgnet.utils.tar_headers import (
     RangeNotSupportedError,
@@ -62,21 +69,31 @@ class ArchiveListingError(RuntimeError):
 
 class RemoteArchive:
     def __init__(
-        self, url: str, archive_extension: str, name: str | None = None
+        self,
+        url: str,
+        archive_extension: str,
+        name: str | None = None,
+        *,
+        listing_revision: str | None = None,
     ) -> None:
         """Wrap a remote archive.
 
         ``name`` is the archive filename. Pass it when the URL does not end
         in the filename, such as Zenodo ``.../archive.zip/content`` links.
+
+        ``listing_revision`` pins the on-disk listing cache, for example a
+        Hugging Face commit hash.
         """
         self.url = url
         self.name = name or Path(urlparse(url).path).name
+        self.listing_revision = listing_revision
 
         if archive_extension not in SUPPORTED_EXTENSIONS:
             msg = f"Invalid archive extension: {archive_extension}"
             raise ValueError(msg)
         self.archive_extension = archive_extension
         self._tar_member_spans: list[TarMemberSpan] = []
+        self._listing_version: str | None = None
 
     @classmethod
     def archive_extension_from(cls, path_or_url: str) -> str | None:
@@ -128,11 +145,55 @@ class RemoteArchive:
             raise ArchiveListingError(label, exc) from exc
 
     def _list_members(self) -> list[str]:
+        cached = self._load_listing_cache()
+        if cached is not None:
+            return cached
+
         if self.archive_extension == ".zip":
-            return self._members_zip()
-        if self.archive_extension in TAR_EXTENSIONS:
-            return self._members_tar()
-        return []
+            members = self._members_zip()
+        elif self.archive_extension in TAR_EXTENSIONS:
+            members = self._members_tar()
+        else:
+            members = []
+
+        self._store_listing_cache(members)
+        return members
+
+    def _listing_cache_version(self) -> str | None:
+        if self._listing_version is None:
+            self._listing_version = resolve_listing_version(
+                self.url, self.listing_revision
+            )
+        return self._listing_version
+
+    def _load_listing_cache(self) -> list[str] | None:
+        if not listing_cache_enabled():
+            return None
+        version = self._listing_cache_version()
+        if version is None:
+            return None
+        listing = load_cached_listing(self.url, version)
+        if listing is None:
+            return None
+        if listing.tar_spans is not None:
+            self._tar_member_spans = listing.tar_spans
+        return listing.members
+
+    def _store_listing_cache(self, members: list[str]) -> None:
+        if not listing_cache_enabled():
+            return
+        version = self._listing_cache_version()
+        if version is None:
+            return
+        spans = self._tar_member_spans or None
+        store_cached_listing(
+            CachedArchiveListing(
+                url=self.url,
+                version=version,
+                members=members,
+                tar_spans=spans if spans else None,
+            )
+        )
 
     @classmethod
     def is_supported_archive(cls, url_or_filename: str) -> bool:
