@@ -24,6 +24,7 @@ class ArchiveListJob:
     extension: str
     name: str | None = None
     listing_revision: str | None = None
+    parts: list[str] | None = None
 
 
 def _list_one(job: ArchiveListJob) -> list[str]:
@@ -32,6 +33,7 @@ def _list_one(job: ArchiveListJob) -> list[str]:
         job.extension,
         name=job.name,
         listing_revision=job.listing_revision,
+        parts=job.parts,
     )
     return archive.members
 

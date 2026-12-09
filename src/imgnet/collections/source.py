@@ -1,8 +1,15 @@
+import re
 from abc import abstractmethod
 from enum import Enum
 from typing import Annotated, List, Literal
 
-from pydantic import BaseModel, Field, TypeAdapter, model_validator
+from pydantic import (
+    BaseModel,
+    Field,
+    TypeAdapter,
+    field_validator,
+    model_validator,
+)
 
 from imgnet.download.base import BaseDownloader
 from imgnet.download.downloaders import (
@@ -65,15 +72,43 @@ class HttpSource(BaseSource):
         return HttpDownloader(self.url)
 
 
+# A 40-character hex string is a commit. Anything else is a branch or tag.
+_GITHUB_COMMIT_SHA = re.compile(r"^[0-9a-fA-F]{40}$")
+
+
 class GitHubSource(BaseSource):
     file_type: FileType
     source: Literal["github"] = "github"
     repo_id: str
+    revision: str | None = Field(
+        default=None,
+        description="GitHub commit SHA, tag or branch. None means the default branch.",
+    )
     post_download: list[str] = Field(default_factory=lambda: ["unzip"])
     description: str = Field(default="")
 
+    @field_validator("revision")
+    @classmethod
+    def _commit_sha_is_40_hex(cls, revision: str | None) -> str | None:
+        """Reject a 40-character token that is not a hex commit SHA.
+
+        Branch and tag names are free-form. A value this long is only
+        accepted when it is a commit SHA, which GitHub raw and git-tree
+        URLs otherwise resolve as a missing ref.
+        """
+        if revision is None:
+            return None
+        if revision == "":
+            msg = "GitHub revision must not be empty"
+            raise ValueError(msg)
+        looks_like_sha = len(revision) == 40
+        if looks_like_sha and _GITHUB_COMMIT_SHA.fullmatch(revision) is None:
+            msg = "GitHub commit revision must be 40 hexadecimal characters"
+            raise ValueError(msg)
+        return revision
+
     def get_downloader(self) -> BaseDownloader:
-        return GitHubDownloader(self.repo_id)
+        return GitHubDownloader(self.repo_id, revision=self.revision)
 
 
 class S3Source(BaseSource):
