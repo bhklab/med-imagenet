@@ -8,6 +8,10 @@ import s3fs
 from tqdm import tqdm
 from tqdm.auto import tqdm as _tqdm
 
+from imgnet.download.archive_listing import (
+    ArchiveListJob,
+    list_archives_parallel,
+)
 from imgnet.download.base import BaseDownloader
 from imgnet.download.utils import (
     _TIMEOUT,
@@ -51,6 +55,18 @@ def _extract_archive_ids(
         filenames=sorted(matched), output_path=output_path
     )
     return set(extracted)
+
+
+def _parallel_archive_instance_ids(
+    jobs: list[tuple[str, ArchiveListJob]],
+) -> list[str]:
+    if not jobs:
+        return []
+    inner_lists = list_archives_parallel([job for _, job in jobs])
+    expanded: list[str] = []
+    for (archive_path, _), inner in zip(jobs, inner_lists, strict=True):
+        expanded.extend(archive_instance_ids(archive_path, inner))
+    return expanded
 
 
 def _member_names(file_name: str, inner_members: list[str]) -> list[str]:
@@ -254,6 +270,7 @@ class HuggingFaceDownloader(BaseDownloader):
         top_level = [sibling.rfilename for sibling in siblings]
 
         members: list[str] = []
+        list_jobs: list[tuple[str, ArchiveListJob]] = []
         for file_name in top_level:
             if not RemoteArchive.is_supported_archive(file_name):
                 members.append(file_name)
@@ -268,13 +285,18 @@ class HuggingFaceDownloader(BaseDownloader):
                 repo_type="dataset",
                 revision=self.revision,
             )
-            archive = RemoteArchive(
-                archive_url,
-                RemoteArchive.require_extension(file_name),
-                name=file_name,
+            list_jobs.append(
+                (
+                    file_name,
+                    ArchiveListJob(
+                        url=archive_url,
+                        extension=RemoteArchive.require_extension(file_name),
+                        name=file_name,
+                    ),
+                )
             )
-            members.extend(archive_instance_ids(file_name, archive.members))
 
+        members.extend(_parallel_archive_instance_ids(list_jobs))
         return members
 
     @property
@@ -361,20 +383,26 @@ class ZenodoDownloader(BaseDownloader):
     @property
     def members(self) -> list[str]:
         updated_file_names = []
+        list_jobs: list[tuple[str, ArchiveListJob]] = []
 
         for file_info in self.files_info:
             file_name = file_info["key"]
             updated_file_names.append(file_name)
             if RemoteArchive.is_supported_archive(file_name):
-                archive = RemoteArchive(
-                    file_info["links"]["self"],
-                    RemoteArchive.require_extension(file_name),
-                    name=file_name,
-                )
-                updated_file_names.extend(
-                    archive_instance_ids(file_name, archive.members)
+                list_jobs.append(
+                    (
+                        file_name,
+                        ArchiveListJob(
+                            url=file_info["links"]["self"],
+                            extension=RemoteArchive.require_extension(
+                                file_name
+                            ),
+                            name=file_name,
+                        ),
+                    )
                 )
 
+        updated_file_names.extend(_parallel_archive_instance_ids(list_jobs))
         return list(dict.fromkeys(updated_file_names))
 
 
@@ -516,18 +544,22 @@ class S3Downloader(BaseDownloader):
     @property
     def members(self) -> list[str]:
         expanded_members: list[str] = []
+        list_jobs: list[tuple[str, ArchiveListJob]] = []
         for file_path in self.fs.find(self.bucket_name):
             key = self._object_key(file_path)
             expanded_members.append(key)
             if RemoteArchive.is_supported_archive(key):
-                archive = RemoteArchive(
-                    f"s3://{file_path}",
-                    RemoteArchive.require_extension(key),
-                    name=key,
+                list_jobs.append(
+                    (
+                        key,
+                        ArchiveListJob(
+                            url=f"s3://{file_path}",
+                            extension=RemoteArchive.require_extension(key),
+                            name=key,
+                        ),
+                    )
                 )
-                expanded_members.extend(
-                    archive_instance_ids(key, archive.members)
-                )
+        expanded_members.extend(_parallel_archive_instance_ids(list_jobs))
         return list(dict.fromkeys(expanded_members))
 
 
@@ -767,17 +799,23 @@ class GitHubDownloader(BaseDownloader):
             return self._cache[cache_key]
 
         expanded: list[str] = []
+        list_jobs: list[tuple[str, ArchiveListJob]] = []
         for file_path in self._repository_files():
             expanded.append(file_path)
             if not RemoteArchive.is_supported_archive(file_path):
                 continue
-            archive = RemoteArchive(
-                self._get_raw_url(file_path),
-                RemoteArchive.require_extension(file_path),
-                name=file_path,
+            list_jobs.append(
+                (
+                    file_path,
+                    ArchiveListJob(
+                        url=self._get_raw_url(file_path),
+                        extension=RemoteArchive.require_extension(file_path),
+                        name=file_path,
+                    ),
+                )
             )
-            expanded.extend(archive_instance_ids(file_path, archive.members))
 
+        expanded.extend(_parallel_archive_instance_ids(list_jobs))
         self._cache[cache_key] = expanded
         return expanded
 
