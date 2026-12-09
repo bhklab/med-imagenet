@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import tarfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from threading import Thread
 
 import pytest
@@ -141,6 +142,7 @@ def test_header_listing_does_not_read_member_bodies() -> None:
 class _RangeHandler(BaseHTTPRequestHandler):
     payload = b""
     honour_range = True
+    served: list[int] = []
 
     def do_GET(self) -> None:  # noqa: N802
         data = type(self).payload
@@ -161,6 +163,7 @@ class _RangeHandler(BaseHTTPRequestHandler):
             end = min(end, len(data) - 1)
             body = data[start : end + 1]
             status = 206
+            type(self).served.append(len(body))
             extra = [("Content-Range", f"bytes {start}-{end}/{len(data)}")]
         self.send_response(status)
         self.send_header("Content-Length", str(len(body)))
@@ -174,6 +177,7 @@ class _RangeHandler(BaseHTTPRequestHandler):
 
 
 def _serve(payload: bytes, *, honour_range: bool) -> tuple:
+    _RangeHandler.served = []
     handler = type(
         "Handler",
         (_RangeHandler,),
@@ -231,6 +235,38 @@ def test_http_listing_streams_when_range_is_ignored(
         archive = RemoteArchive(f"http://{host}:{port}/plain.tar", ".tar")
         assert archive.members == ["plain/a.txt"]
         assert archive._tar_member_spans == []
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_extract_reads_only_the_requested_member(
+    tmp_path: Path,
+) -> None:
+    stem = "Task04_Hippocampus"
+    member = f"{stem}/imagesTr/hippocampus_001.nii.gz"
+    blob = io.BytesIO()
+    with tarfile.open(fileobj=blob, mode="w") as tar:
+        big = tarfile.TarInfo(name=f"{stem}/imagesTr/skipped.bin")
+        big.size = 1024 * 1024
+        tar.addfile(big, io.BytesIO(b"\0" * big.size))
+        info = tarfile.TarInfo(name=member)
+        info.size = 4
+        tar.addfile(info, io.BytesIO(b"scan"))
+
+    server, thread = _serve(blob.getvalue(), honour_range=True)
+    host, port = server.server_address
+    try:
+        archive = RemoteArchive(f"http://{host}:{port}/{stem}.tar", ".tar")
+        written = archive.extract(
+            filenames=[member],
+            output_path=tmp_path,
+            keep_stem=False,
+        )
+        assert written == [member]
+        assert (tmp_path / member).read_bytes() == b"scan"
+        assert sum(_RangeHandler.served) < 64 * 1024
     finally:
         server.shutdown()
         server.server_close()

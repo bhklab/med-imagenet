@@ -1,3 +1,4 @@
+import io
 import shutil
 import tarfile
 import tempfile
@@ -24,6 +25,29 @@ from imgnet.utils.tar_headers import (
 
 SUPPORTED_EXTENSIONS = [".zip", ".tar", ".tar.gz", ".tgz"]
 TAR_EXTENSIONS = {".tar", ".tar.gz", ".tgz"}
+
+
+class _LimitedReader(io.RawIOBase):
+    """Read at most ``remaining`` bytes from an already positioned body."""
+
+    def __init__(self, source: IO[bytes], remaining: int) -> None:
+        super().__init__()
+        self._source = source
+        self._remaining = remaining
+
+    def readable(self) -> bool:
+        return True
+
+    def read(self, size: int = -1) -> bytes:
+        if self._remaining <= 0:
+            return b""
+        if size is None or size < 0 or size > self._remaining:
+            size = self._remaining
+        chunk = self._source.read(size)
+        if not chunk:
+            return b""
+        self._remaining -= len(chunk)
+        return chunk
 
 
 class ArchiveListingError(RuntimeError):
@@ -325,6 +349,12 @@ class RemoteArchive:
         keep_stem: bool = True,
     ) -> list[str]:
         self._log_extract(filenames)
+        if filenames and self.archive_extension == ".tar":
+            extracted = self._try_extract_tar_spans(
+                filenames, output_path, keep_stem=keep_stem
+            )
+            if extracted is not None:
+                return extracted
 
         with self._open_archive(streaming=True) as archive_obj:  # noqa: SIM117
             with tarfile.open(fileobj=archive_obj, mode="r|*") as tar_ref:
@@ -342,6 +372,87 @@ class RemoteArchive:
                 return self._extract_entries(
                     entries, filenames, output_path, keep_stem=keep_stem
                 )
+
+    def _try_extract_tar_spans(
+        self,
+        filenames: list[str],
+        output_path: Path | None,
+        *,
+        keep_stem: bool,
+    ) -> list[str] | None:
+        try:
+            if not self._tar_member_spans:
+                self._tar_member_spans = self._header_spans()
+        except (RangeNotSupportedError, TarNeedsStreamError) as exc:
+            logger.info(
+                f"{self.name} cannot be extracted by range ({exc}); "
+                "streaming it"
+            )
+            return None
+
+        pending = self._targets(filenames)
+        if not pending:
+            return []
+
+        base = output_path if output_path is not None else Path()
+        extracted: list[str] = []
+        for span in self._tar_member_spans:
+            if not span.is_file:
+                continue
+            relative = self._relative_member(span.name)
+            if relative not in pending:
+                continue
+            instance_id = pending.pop(relative)
+            with self._open_member_span(span) as source:
+                if self._write_member(source, base, instance_id):
+                    extracted.append(instance_id)
+            if not pending:
+                break
+        return extracted
+
+    @contextmanager
+    def _open_member_span(self, span: TarMemberSpan) -> Iterator[IO[bytes]]:
+        if span.size <= 0:
+            yield io.BytesIO(b"")
+            return
+        if self.url.startswith(("http://", "https://")):
+            yield from self._open_http_span(span)
+            return
+        yield from self._open_seekable_span(span)
+
+    def _open_http_span(self, span: TarMemberSpan) -> Iterator[IO[bytes]]:
+        end = span.data_offset + span.size - 1
+        session = requests.Session()
+        response = session.get(
+            self.url,
+            headers={"Range": f"bytes={span.data_offset}-{end}"},
+            stream=True,
+            timeout=(10, 60),
+        )
+        try:
+            if response.status_code != 206:
+                message = f"status {response.status_code}"
+                raise RangeNotSupportedError(message)
+            body = response.raw
+            body.decode_content = False
+            yield cast(
+                "IO[bytes]",
+                _LimitedReader(cast("IO[bytes]", body), span.size),
+            )
+        finally:
+            response.close()
+            session.close()
+
+    def _open_seekable_span(self, span: TarMemberSpan) -> Iterator[IO[bytes]]:
+        storage_options: dict[str, object] = {}
+        if self.url.startswith("s3://"):
+            storage_options["anon"] = True
+        with fsspec.open(
+            self.url, mode="rb", **storage_options
+        ).open() as handle:
+            remote = cast("IO[bytes]", handle)
+            remote.seek(span.data_offset)
+            yield cast("IO[bytes]", _LimitedReader(remote, span.size))
 
     def extract(
         self,
