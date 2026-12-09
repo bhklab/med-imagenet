@@ -1,7 +1,7 @@
 import os
 from pathlib import Path, PurePosixPath
 from typing import Any, cast
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 import requests
 import s3fs
@@ -595,14 +595,16 @@ class IDCDownloader(BaseDownloader):
 
 
 class GitHubDownloader(BaseDownloader):
-    def __init__(self, repo_id: str) -> None:
+    def __init__(self, repo_id: str, revision: str | None = None) -> None:
         """
         Initialize GitHub downloader.
 
         Args:
             repo_id: GitHub repository in format "owner/repo"
+            revision: Branch, tag or commit. None keeps the default branch.
         """
         self.repo_id = repo_id
+        self.revision = revision
         self._api_base = "https://api.github.com/repos"
         self._raw_base = "https://raw.githubusercontent.com"
         self._cache: dict[str, Any] = {}  # Simple cache for API responses
@@ -693,11 +695,17 @@ class GitHubDownloader(BaseDownloader):
                     local_file_path.unlink()
                 raise
 
+    def _ref(self) -> str:
+        """Branch, tag or commit used for listing and raw file URLs."""
+        if self.revision is not None:
+            return self.revision
+        return self._get_default_branch()
+
     def _get_raw_url(self, file_path: str) -> str:
         """Get the raw content URL for a file."""
-        # First, get the default branch
-        branch = self._get_default_branch()
-        return f"{self._raw_base}/{self.repo_id}/{branch}/{file_path}"
+        ref = quote(self._ref(), safe="")
+        path = quote(file_path, safe="/")
+        return f"{self._raw_base}/{self.repo_id}/{ref}/{path}"
 
     def _get_default_branch(self) -> str:
         """Get the default branch of the repository."""
@@ -744,8 +752,8 @@ class GitHubDownloader(BaseDownloader):
         if cache_key in self._cache:
             return self._cache[cache_key]
 
-        branch = self._get_default_branch()
-        url = f"{self._api_base}/{self.repo_id}/git/trees/{branch}?recursive=1"
+        ref = quote(self._ref(), safe="")
+        url = f"{self._api_base}/{self.repo_id}/git/trees/{ref}?recursive=1"
 
         try:
             response = requests.get(url)
@@ -792,8 +800,9 @@ class GitHubDownloader(BaseDownloader):
         """Get the size of a specific file."""
         # First try to get from members list with sizes
         url = f"{self._api_base}/{self.repo_id}/contents/{file_path}"
+        params = {"ref": self.revision} if self.revision is not None else None
         try:
-            response = requests.get(url)
+            response = requests.get(url, params=params)
             response.raise_for_status()
             data = response.json()
             return data.get("size", 0)
