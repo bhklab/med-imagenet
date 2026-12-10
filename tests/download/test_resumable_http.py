@@ -185,3 +185,105 @@ def test_retries_then_gives_up() -> None:
 
     with pytest.raises(ArchiveStreamError, match="after 1 retries"):
         reader.read(10)
+
+
+_PAYLOAD = bytes(range(256)) * 40
+_N = len(_PAYLOAD)
+_FULL = {"Content-Length": str(_N)}
+
+
+def _range(start: int, end: int, *, total: int = _N) -> dict[str, str]:
+    return {"Content-Range": f"bytes {start}-{end}/{total}"}
+
+
+class _FlakySession(_ScriptedSession):
+    """A scripted session whose entries may also be exceptions to raise."""
+
+    def __init__(self, responses: list[object]) -> None:
+        super().__init__([])
+        self.responses = list(responses)  # type: ignore[arg-type]
+
+    def get(self, url: str, **kwargs: object) -> _ScriptedResponse:  # type: ignore[override]
+        if self.responses and isinstance(self.responses[0], Exception):
+            self.calls.append(kwargs["headers"])  # type: ignore[arg-type]
+            raise self.responses.pop(0)  # type: ignore[misc]
+        return super().get(url, **kwargs)  # type: ignore[arg-type]
+
+
+def _read_all(session: _ScriptedSession) -> bytes:
+    reader = ResumableHTTPReader(
+        "https://example.test/a.tar", session=session, backoff_seconds=0
+    )
+    data = b""
+    while chunk := reader.read(4096):
+        data += chunk
+    return data
+
+
+def test_a_short_range_is_continued_to_the_end() -> None:
+    session = _FlakySession(
+        [
+            _ScriptedResponse(200, _PAYLOAD, _FULL, break_after=2000),
+            _ScriptedResponse(206, _PAYLOAD[2000:4000], _range(2000, 3999)),
+            _ScriptedResponse(206, _PAYLOAD[4000:], _range(4000, _N - 1)),
+        ]
+    )
+    assert _read_all(session) == _PAYLOAD
+    assert [call.get("Range") for call in session.calls] == [
+        None,
+        "bytes=2000-",
+        "bytes=4000-",
+    ]
+
+
+def test_a_body_that_ends_before_content_length_is_resumed() -> None:
+    session = _FlakySession(
+        [
+            _ScriptedResponse(200, _PAYLOAD[:6000], _FULL),
+            _ScriptedResponse(206, _PAYLOAD[6000:], _range(6000, _N - 1)),
+        ]
+    )
+    assert _read_all(session) == _PAYLOAD
+
+
+def test_a_body_that_keeps_ending_early_is_an_error() -> None:
+    session = _FlakySession(
+        [_ScriptedResponse(200, _PAYLOAD[:6000], _FULL)]
+        + [_ScriptedResponse(206, b"", _range(6000, _N - 1)) for _ in range(6)]
+    )
+    with pytest.raises(
+        ArchiveStreamError, match="body ended at byte 6000 of 10240"
+    ):
+        _read_all(session)
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        requests.ConnectionError("connection refused"),
+        _ScriptedResponse(503, b"", {}),
+    ],
+    ids=["refused", "503"],
+)
+def test_a_failed_reconnect_is_retried(failure: object) -> None:
+    session = _FlakySession(
+        [
+            _ScriptedResponse(200, _PAYLOAD, _FULL, break_after=2000),
+            failure,
+            _ScriptedResponse(206, _PAYLOAD[2000:], _range(2000, _N - 1)),
+        ]
+    )
+    assert _read_all(session) == _PAYLOAD
+
+
+def test_a_file_that_changes_size_while_streaming_is_an_error() -> None:
+    session = _FlakySession(
+        [
+            _ScriptedResponse(200, _PAYLOAD, _FULL, break_after=2000),
+            _ScriptedResponse(
+                206, _PAYLOAD[2000:], _range(2000, _N + 99, total=_N + 100)
+            ),
+        ]
+    )
+    with pytest.raises(ArchiveStreamError, match="changed size"):
+        _read_all(session)
