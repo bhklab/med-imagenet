@@ -1044,23 +1044,30 @@ class GitHubDownloader(BaseDownloader):
         if cache_key in self._cache:
             return self._cache[cache_key]
 
-        ref = quote(self._ref(), safe="")
-        url = f"{self._api_base}/{self.repo_id}/git/trees/{ref}?recursive=1"
+        ref = self._ref()
+        url = (
+            f"{self._api_base}/{self.repo_id}/git/trees/"
+            f"{quote(ref, safe='')}?recursive=1"
+        )
 
-        try:
-            response = requests.get(url)
-            response.raise_for_status()
-            data = response.json()
-            files = [
-                item["path"]
-                for item in data.get("tree", [])
-                if item.get("type") == "blob"
-            ]
-            self._cache[cache_key] = files
-            return files
-        except requests.exceptions.RequestException as e:
-            logger.error(f"Failed to get repository members: {e}")
-            return []
+        # A failed or partial listing must not pass for the repository's
+        # contents: it would become an index without these files.
+        response = requests.get(url)
+        response.raise_for_status()
+        data = response.json()
+        if data.get("truncated"):
+            msg = (
+                f"GitHub truncated the tree listing of {self.repo_id}@{ref}, "
+                "so the file list would be incomplete"
+            )
+            raise RuntimeError(msg)
+        files = [
+            item["path"]
+            for item in data.get("tree", [])
+            if item.get("type") == "blob"
+        ]
+        self._cache[cache_key] = files
+        return files
 
     @property
     def members(self) -> list[str]:

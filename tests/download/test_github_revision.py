@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+import requests
 
 from imgnet.download.downloaders import GitHubDownloader
 
@@ -93,3 +94,66 @@ def test_branch_revision_is_quoted_in_the_tree_url(
     downloader = GitHubDownloader("org/repo", revision="feature/pin")
     assert downloader.members == []
     assert fake_get.url.endswith("/git/trees/feature%2Fpin?recursive=1")  # type: ignore[attr-defined]
+
+
+class _ErrorResponse:
+    def __init__(self, status: int) -> None:
+        self.status = status
+
+    def raise_for_status(self) -> None:
+        raise requests.HTTPError(
+            f"{self.status} Client Error: rate limit exceeded"
+        )
+
+    def json(self) -> dict[str, Any]:
+        return {"message": "API rate limit exceeded"}
+
+
+def test_a_refused_tree_listing_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "imgnet.download.downloaders.requests.get",
+        lambda url, *args, **kwargs: _ErrorResponse(403),
+    )
+    downloader = GitHubDownloader("org/labels", revision=SHA)
+
+    with pytest.raises(requests.HTTPError, match="403"):
+        _ = downloader.members
+
+
+def test_a_truncated_tree_listing_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tree = [
+        {"path": f"labels/{index}.nii.gz", "type": "blob"}
+        for index in range(3)
+    ]
+    monkeypatch.setattr(
+        "imgnet.download.downloaders.requests.get",
+        lambda url, *args, **kwargs: _Response(
+            {"tree": tree, "truncated": True}
+        ),
+    )
+    downloader = GitHubDownloader("org/labels", revision=SHA)
+
+    with pytest.raises(RuntimeError, match=f"truncated the tree listing of org/labels@{SHA}"):
+        _ = downloader.members
+
+
+def test_a_failed_listing_is_not_cached(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    responses: list[Any] = [
+        _ErrorResponse(403),
+        _Response({"tree": [{"path": "a.txt", "type": "blob"}]}),
+    ]
+    monkeypatch.setattr(
+        "imgnet.download.downloaders.requests.get",
+        lambda url, *args, **kwargs: responses.pop(0),
+    )
+    downloader = GitHubDownloader("org/labels", revision=SHA)
+
+    with pytest.raises(requests.HTTPError):
+        _ = downloader.members
+    assert downloader.members == ["a.txt"]
