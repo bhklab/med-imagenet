@@ -10,8 +10,12 @@ from threading import Thread
 
 import pytest
 
-from imgnet.utils.archive import RemoteArchive
-from imgnet.utils.tar_headers import list_tar_members, parse_pax_records
+from imgnet.utils.archive import ArchiveListingError, RemoteArchive
+from imgnet.utils.tar_headers import (
+    TruncatedTarError,
+    list_tar_members,
+    parse_pax_records,
+)
 
 
 def _pax_record(keyword: str, value: str) -> bytes:
@@ -267,6 +271,68 @@ def test_extract_reads_only_the_requested_member(
         assert written == [member]
         assert (tmp_path / member).read_bytes() == b"scan"
         assert sum(_RangeHandler.served) < 64 * 1024
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def _two_member_tar() -> bytes:
+    blob = io.BytesIO()
+    with tarfile.open(
+        fileobj=blob, mode="w", format=tarfile.USTAR_FORMAT
+    ) as tar:
+        for name in ("case_00000/imaging.nii.gz", "case_00001/imaging.nii.gz"):
+            info = tarfile.TarInfo(name=name)
+            info.size = 3000
+            tar.addfile(info, io.BytesIO(b"x" * 3000))
+    return blob.getvalue()
+
+
+def _range_reader(data: bytes):  # noqa: ANN202
+    # Like a 206 response: bytes up to the end, then nothing (a 416).
+    return lambda start, length: data[start : start + length]
+
+
+@pytest.mark.parametrize(
+    ("cut", "message"),
+    [
+        (3700, "header has 116 of 512 bytes"),
+        (5000, "inside the last member's data"),
+        (2000, "inside the last member's data"),
+        (0, "empty tar"),
+    ],
+)
+def test_a_truncated_tar_raises(cut: int, message: str) -> None:
+    data = _two_member_tar()[:cut]
+    with pytest.raises(TruncatedTarError, match=message):
+        list_tar_members(_range_reader(data))
+
+
+def test_a_tar_without_end_marker_at_a_member_boundary_lists() -> None:
+    data = _two_member_tar()
+    while data.endswith(b"\0" * 512):
+        data = data[:-512]
+    names = [member.name for member in list_tar_members(_range_reader(data))]
+    assert names == ["case_00000/imaging.nii.gz", "case_00001/imaging.nii.gz"]
+
+
+def test_http_listing_of_a_truncated_tar_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    server, thread = _serve(_two_member_tar()[:5000], honour_range=True)
+    host, port = server.server_address
+    monkeypatch.setattr(
+        RemoteArchive,
+        "_members_tar_stream",
+        lambda self: (_ for _ in ()).throw(AssertionError("streamed the tar")),
+    )
+    try:
+        archive = RemoteArchive(f"http://{host}:{port}/kits.tar", ".tar")
+        with pytest.raises(
+            ArchiveListingError, match="kits.tar.*truncated tar"
+        ):
+            _ = archive.members
     finally:
         server.shutdown()
         server.server_close()

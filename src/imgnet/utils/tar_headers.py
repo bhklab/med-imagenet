@@ -19,6 +19,10 @@ class TarNeedsStreamError(Exception):
     """This tar cannot be listed from headers alone."""
 
 
+class TruncatedTarError(ValueError):
+    """The archive ends before a header or a member's data is complete."""
+
+
 @dataclass(frozen=True)
 class TarMemberSpan:
     """Where a member's data sits in the uncompressed archive."""
@@ -39,10 +43,18 @@ def list_tar_members(read_at: ReadAt) -> list[TarMemberSpan]:
 
     while True:
         header_block = read_at(offset, BLOCK_SIZE)
-        if (
-            len(header_block) < BLOCK_SIZE
-            or header_block == b"\0" * BLOCK_SIZE
-        ):
+        if not header_block:
+            # The archive ended without an end-of-archive marker. tar allows
+            # that, but only at a member boundary the archive really reaches.
+            _check_reaches(read_at, offset)
+            break
+        if len(header_block) < BLOCK_SIZE:
+            message = (
+                f"truncated tar at byte {offset}: header has "
+                f"{len(header_block)} of {BLOCK_SIZE} bytes"
+            )
+            raise TruncatedTarError(message)
+        if header_block == b"\0" * BLOCK_SIZE:
             break
 
         header = tarfile.TarInfo.frombuf(
@@ -203,5 +215,21 @@ def _read_exact(read_at: ReadAt, start: int, size: int) -> bytes:
         message = (
             f"truncated tar at byte {start}: wanted {size}, got {len(data)}"
         )
-        raise ValueError(message)
+        raise TruncatedTarError(message)
     return data
+
+
+def _check_reaches(read_at: ReadAt, offset: int) -> None:
+    """Raise unless the archive holds every byte before ``offset``.
+
+    ``offset`` is where the next header would start, just past the previous
+    member's padded data. An archive cut inside that data ends earlier.
+    """
+    if offset == 0:
+        raise TruncatedTarError("empty tar: no header at byte 0")
+    if len(read_at(offset - 1, 1)) != 1:
+        message = (
+            f"truncated tar: the archive ends before byte {offset}, "
+            "inside the last member's data"
+        )
+        raise TruncatedTarError(message)
