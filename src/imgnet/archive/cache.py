@@ -1,4 +1,10 @@
-"""Persist remote archive member lists between indexer runs."""
+"""Persist remote archive member lists between indexer runs.
+
+A listing is keyed by its URL and a version that changes when the file
+does: a pinned revision, an S3 version id, an ETag, or a local mtime.
+``IMGNET_ARCHIVE_LISTING_CACHE=0`` turns the cache off and
+``IMGNET_ARCHIVE_LISTING_CACHE_DIR`` moves it.
+"""
 
 from __future__ import annotations
 
@@ -11,12 +17,11 @@ from pathlib import Path
 
 import requests
 import s3fs
-from requests.adapters import HTTPAdapter
-from urllib3.util.retry import Retry
 
-from imgnet.utils.tar_headers import TarMemberSpan
+from imgnet.archive.http import TIMEOUT, http_session
+from imgnet.archive.tar_headers import TarMemberSpan
+from imgnet.loggers import logger
 
-_TIMEOUT = (10, 30)
 _ETAG_PREFIX = "etag:"
 _VERSION_PREFIX = "version:"
 _REVISION_PREFIX = "revision:"
@@ -47,12 +52,9 @@ class CachedArchiveListing:
 
 
 def _http_listing_version(url: str) -> str | None:
-    session = requests.Session()
-    retry = Retry(total=2, backoff_factor=0.5)
-    session.mount("https://", HTTPAdapter(max_retries=retry))
-    session.mount("http://", HTTPAdapter(max_retries=retry))
+    session = http_session()
     try:
-        response = session.head(url, allow_redirects=True, timeout=_TIMEOUT)
+        response = session.head(url, allow_redirects=True, timeout=TIMEOUT)
         response.raise_for_status()
         etag = response.headers.get("ETag", "").strip().strip('"')
         if etag:
@@ -91,6 +93,11 @@ def _file_listing_version(url: str) -> str | None:
 def resolve_listing_version(
     url: str, listing_revision: str | None
 ) -> str | None:
+    """Return the cache version for ``url``, or None when it can't be pinned.
+
+    ``listing_revision`` must name content that never changes, such as a
+    commit SHA or a checksum. A branch name would keep a stale listing.
+    """
     if listing_revision:
         return f"{_REVISION_PREFIX}{listing_revision}"
     if url.startswith(("http://", "https://")):
@@ -172,11 +179,11 @@ def store_cached_listing(
     *,
     cache_dir: Path | None = None,
 ) -> None:
+    """Write ``listing`` to the cache. A failed write only logs a warning."""
     root = cache_dir if cache_dir is not None else listing_cache_dir()
     if root is None:
         return
 
-    root.mkdir(parents=True, exist_ok=True)
     path = _cache_path(root, listing.url, listing.version)
     payload: dict[str, object] = {
         "url": listing.url,
@@ -186,12 +193,19 @@ def store_cached_listing(
     if listing.tar_spans is not None:
         payload["tar_spans"] = [asdict(span) for span in listing.tar_spans]
 
-    with tempfile.NamedTemporaryFile(
-        mode="w",
-        encoding="utf-8",
-        dir=root,
-        delete=False,
-    ) as handle:
-        json.dump(payload, handle, indent=2)
-        tmp_path = Path(handle.name)
-    tmp_path.replace(path)
+    tmp_path: Path | None = None
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=root,
+            delete=False,
+        ) as handle:
+            tmp_path = Path(handle.name)
+            json.dump(payload, handle, indent=2)
+        tmp_path.replace(path)
+    except OSError as e:
+        logger.warning(f"Could not cache the listing of {listing.url}: {e}")
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)

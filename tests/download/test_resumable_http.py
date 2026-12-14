@@ -8,7 +8,7 @@ import tarfile
 import pytest
 import requests
 
-from imgnet.utils.resumable_http import ArchiveStreamError, ResumableHTTPReader
+from imgnet.archive.http import ResumableHTTPReader
 
 
 class _ScriptedRaw:
@@ -159,7 +159,7 @@ def test_resume_requires_206() -> None:
         max_retries=1,
     )
 
-    with pytest.raises(ArchiveStreamError, match="does not honour Range"):
+    with pytest.raises(RuntimeError, match="does not honour Range"):
         reader.read(20)
 
 
@@ -183,7 +183,7 @@ def test_retries_then_gives_up() -> None:
         max_retries=1,
     )
 
-    with pytest.raises(ArchiveStreamError, match="after 1 retries"):
+    with pytest.raises(RuntimeError, match="after 1 retries"):
         reader.read(10)
 
 
@@ -252,7 +252,7 @@ def test_a_body_that_keeps_ending_early_is_an_error() -> None:
         + [_ScriptedResponse(206, b"", _range(6000, _N - 1)) for _ in range(6)]
     )
     with pytest.raises(
-        ArchiveStreamError, match="body ended at byte 6000 of 10240"
+        RuntimeError, match="body ended at byte 6000 of 10240"
     ):
         _read_all(session)
 
@@ -285,5 +285,5 @@ def test_a_file_that_changes_size_while_streaming_is_an_error() -> None:
             ),
         ]
     )
-    with pytest.raises(ArchiveStreamError, match="changed size"):
+    with pytest.raises(RuntimeError, match="changed size"):
         _read_all(session)

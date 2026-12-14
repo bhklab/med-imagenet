@@ -6,13 +6,13 @@ from pathlib import Path
 
 import pytest
 
-from imgnet.utils.archive import RemoteArchive
-from imgnet.utils.archive_listing_cache import (
+from imgnet.archive import RemoteArchive
+from imgnet.archive.cache import (
     CachedArchiveListing,
     load_cached_listing,
     store_cached_listing,
 )
-from imgnet.utils.tar_headers import TarMemberSpan
+from imgnet.archive.tar_headers import TarMemberSpan
 
 
 def test_store_and_load_round_trip(tmp_path: Path) -> None:
@@ -108,4 +108,24 @@ def test_listing_cache_can_be_disabled(
             members=["skip.txt"],
         )
     )
-    assert load_cached_listing("https://example.test/skip.tar", "revision:x") is None
+    assert (
+        load_cached_listing("https://example.test/skip.tar", "revision:x")
+        is None
+    )
+
+
+def test_a_failed_cache_write_does_not_fail_the_listing(
+    tmp_path: Path,
+) -> None:
+    not_a_dir = tmp_path / "cache"
+    not_a_dir.write_text("a file where the cache directory should be")
+
+    store_cached_listing(
+        CachedArchiveListing(
+            url="https://x.test/a.zip", version="v", members=[]
+        ),
+        cache_dir=not_a_dir,
+    )
+
+    assert not_a_dir.is_file()
+    assert list(tmp_path.iterdir()) == [not_a_dir]

@@ -3,13 +3,7 @@ from abc import abstractmethod
 from enum import Enum
 from typing import Annotated, List, Literal
 
-from pydantic import (
-    BaseModel,
-    Field,
-    TypeAdapter,
-    field_validator,
-    model_validator,
-)
+from pydantic import BaseModel, Field, TypeAdapter, model_validator
 
 from imgnet.download.base import BaseDownloader
 from imgnet.download.downloaders import (
@@ -80,32 +74,31 @@ class GitHubSource(BaseSource):
     file_type: FileType
     source: Literal["github"] = "github"
     repo_id: str
-    revision: str | None = Field(
-        default=None,
-        description="GitHub commit SHA, tag or branch. None means the default branch.",
-    )
+    # Commit SHA, tag or branch. None means the default branch.
+    revision: str | None = None
     post_download: list[str] = Field(default_factory=lambda: ["unzip"])
     description: str = Field(default="")
 
-    @field_validator("revision")
-    @classmethod
-    def _commit_sha_is_40_hex(cls, revision: str | None) -> str | None:
-        """Reject a 40-character token that is not a hex commit SHA.
+    @model_validator(mode="after")
+    def validate_revision(self) -> "GitHubSource":
+        """Reject an empty revision, or 40 characters that aren't a SHA.
 
-        Branch and tag names are free-form. A value this long is only
-        accepted when it is a commit SHA, which GitHub raw and git-tree
-        URLs otherwise resolve as a missing ref.
+        Branch and tag names are free-form, but GitHub resolves a
+        40-character ref only as a commit, so anything else that long is
+        a typo that would fail later as a missing ref.
         """
-        if revision is None:
-            return None
-        if revision == "":
+        if self.revision is None:
+            return self
+        if self.revision == "":
             msg = "GitHub revision must not be empty"
             raise ValueError(msg)
-        looks_like_sha = len(revision) == 40
-        if looks_like_sha and _GITHUB_COMMIT_SHA.fullmatch(revision) is None:
+        if (
+            len(self.revision) == 40
+            and _GITHUB_COMMIT_SHA.fullmatch(self.revision) is None
+        ):
             msg = "GitHub commit revision must be 40 hexadecimal characters"
             raise ValueError(msg)
-        return revision
+        return self
 
     def get_downloader(self) -> BaseDownloader:
         return GitHubDownloader(self.repo_id, revision=self.revision)
@@ -139,10 +132,8 @@ class HuggingFaceSource(BaseSource):
     file_type: FileType
     source: Literal["huggingface"] = "huggingface"
     repo_id: str
-    revision: str | None = Field(
-        default=None,
-        description="Hugging Face commit SHA, tag or branch. None means the default branch.",
-    )
+    # Commit SHA, tag or branch. None means the default branch.
+    revision: str | None = None
     post_download: list[str] = Field(default_factory=lambda: ["unzip"])
     description: str = Field(default="")
 

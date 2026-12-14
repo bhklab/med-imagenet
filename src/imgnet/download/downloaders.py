@@ -1,4 +1,5 @@
 import os
+import re
 from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 from typing import Any, cast
@@ -9,22 +10,23 @@ import s3fs
 from tqdm import tqdm
 from tqdm.auto import tqdm as _tqdm
 
-from imgnet.download.archive_listing import (
+from imgnet.archive import (
     ArchiveListJob,
-    list_archives_parallel,
+    RemoteArchive,
+    is_split_zip_volume,
+    list_archives,
+    split_zip_groups,
 )
+from imgnet.archive.http import TIMEOUT, http_session
 from imgnet.download.base import BaseDownloader
 from imgnet.download.utils import (
-    _TIMEOUT,
     _contains_subpath,
     _download_http_file,
-    _http_session,
     archive_instance_ids,
     matching_instance_ids,
 )
 from imgnet.loggers import logger, tqdm_logging_redirect
-from imgnet.utils import RemoteArchive, get_idc_client
-from imgnet.utils.archive import is_split_zip_volume, split_zip_groups
+from imgnet.utils import get_idc_client
 
 os.environ["HF_HUB_DISABLE_XET"] = "1"
 from huggingface_hub import HfApi, hf_hub_url, snapshot_download
@@ -42,40 +44,70 @@ def _split_part_urls(
     return [url_for(part) for part in part_names]
 
 
-def _split_archive_list_job(
-    logical_name: str,
-    groups: dict[str, list[str]],
-    url_for: Callable[[str], str],
-    *,
-    listing_revision: str | None = None,
-) -> ArchiveListJob | None:
-    part_names = groups.get(logical_name)
-    if not part_names:
-        return None
-    return ArchiveListJob(
-        url=url_for(part_names[-1]),
-        extension=".zip",
-        name=PurePosixPath(logical_name).name,
-        parts=[url_for(part) for part in part_names],
-        listing_revision=listing_revision,
-    )
+# A Hugging Face or GitHub revision this long and hex is a commit: its
+# files never change, so it can key the listing cache. A branch can't.
+_COMMIT_SHA = re.compile(r"^[0-9a-fA-F]{40}$")
 
 
-def _split_archive_member_ids(
-    logical_name: str,
-    groups: dict[str, list[str]],
+def _archive_list_jobs(
+    names: list[str],
     url_for: Callable[[str], str],
-) -> list[str]:
-    job = _split_archive_list_job(logical_name, groups, url_for)
-    if job is None:
-        return []
-    archive = RemoteArchive(
-        job.url,
-        job.extension,
-        name=job.name,
-        parts=job.parts,
+    revision_for: Callable[[str], str | None] = lambda _name: None,
+) -> list[tuple[str, ArchiveListJob]]:
+    """Return the archives among ``names`` to list, with their paths.
+
+    A split zip is listed once, as its logical ``.zip``, whether or not
+    that ``.zip`` is itself one of ``names``. Its parts are not listed.
+    """
+    groups = split_zip_groups(names)
+    jobs: list[tuple[str, ArchiveListJob]] = []
+
+    def split_job(logical_name: str) -> tuple[str, ArchiveListJob]:
+        part_names = groups[logical_name]
+        return (
+            logical_name,
+            ArchiveListJob(
+                url=url_for(part_names[-1]),
+                extension=".zip",
+                name=PurePosixPath(logical_name).name,
+                parts=[url_for(part) for part in part_names],
+                listing_revision=revision_for(logical_name),
+            ),
+        )
+
+    for name in names:
+        if is_split_zip_volume(name):
+            continue
+        if name in groups:
+            jobs.append(split_job(name))
+        elif RemoteArchive.is_supported_archive(name):
+            jobs.append(
+                (
+                    name,
+                    ArchiveListJob(
+                        url=url_for(name),
+                        extension=RemoteArchive.require_extension(name),
+                        name=name,
+                        listing_revision=revision_for(name),
+                    ),
+                )
+            )
+    present = set(names)
+    jobs.extend(
+        split_job(logical_name)
+        for logical_name in groups
+        if logical_name not in present
     )
-    return archive_instance_ids(logical_name, archive.members)
+    return jobs
+
+
+def _list_archive_ids(jobs: list[tuple[str, ArchiveListJob]]) -> list[str]:
+    """List ``jobs`` concurrently and return their members as instance ids."""
+    inner_lists = list_archives([job for _, job in jobs])
+    expanded: list[str] = []
+    for (archive_path, _), inner in zip(jobs, inner_lists, strict=True):
+        expanded.extend(archive_instance_ids(archive_path, inner))
+    return expanded
 
 
 def _extract_logical_split_archives(
@@ -130,18 +162,6 @@ def _extract_archive_ids(
         filenames=sorted(matched), output_path=output_path
     )
     return set(extracted)
-
-
-def _parallel_archive_instance_ids(
-    jobs: list[tuple[str, ArchiveListJob]],
-) -> list[str]:
-    if not jobs:
-        return []
-    inner_lists = list_archives_parallel([job for _, job in jobs])
-    expanded: list[str] = []
-    for (archive_path, _), inner in zip(jobs, inner_lists, strict=True):
-        expanded.extend(archive_instance_ids(archive_path, inner))
-    return expanded
 
 
 def _member_names(file_name: str, inner_members: list[str]) -> list[str]:
@@ -312,19 +332,13 @@ class HuggingFaceDownloader(BaseDownloader):
                 msg = f"Instance IDs {sorted(remaining)} not found in Hugging Face repository {self.repo_id}"
                 logger.warning(msg)
 
-        def hf_file_url(name: str) -> str:
-            return hf_hub_url(
-                repo_id=self.repo_id,
-                filename=name,
-                repo_type="dataset",
-                revision=self.revision,
-            )
-
         for file_name, instance_paths in archives_needed.items():
             archive = RemoteArchive(
-                hf_file_url(file_name),
+                self._file_url(file_name),
                 RemoteArchive.require_extension(file_name),
-                parts=_split_part_urls(file_name, split_groups, hf_file_url),
+                parts=_split_part_urls(
+                    file_name, split_groups, self._file_url
+                ),
             )
             extracted = archive.extract(
                 filenames=sorted(instance_paths), output_path=output_path
@@ -370,63 +384,34 @@ class HuggingFaceDownloader(BaseDownloader):
         info = api.dataset_info(self.repo_id, revision=self.revision)
         siblings = info.siblings or []
         top_level = [sibling.rfilename for sibling in siblings]
-        groups = split_zip_groups(top_level)
 
-        def hf_file_url(name: str) -> str:
-            return hf_hub_url(
-                repo_id=self.repo_id,
-                filename=name,
-                repo_type="dataset",
-                revision=self.revision,
-            )
-
-        members: list[str] = []
-        list_jobs: list[tuple[str, ArchiveListJob]] = []
-        listed_splits: set[str] = set()
-        for file_name in top_level:
-            if is_split_zip_volume(file_name):
-                members.append(file_name)
-                continue
-            members.append(file_name)
-            if file_name in groups:
-                listed_splits.add(file_name)
-                job = _split_archive_list_job(
-                    file_name,
-                    groups,
-                    hf_file_url,
-                    listing_revision=self.revision,
-                )
-                if job is not None:
-                    list_jobs.append((file_name, job))
-                continue
-            if not RemoteArchive.is_supported_archive(file_name):
-                continue
-            list_jobs.append(
-                (
-                    file_name,
-                    ArchiveListJob(
-                        url=hf_file_url(file_name),
-                        extension=RemoteArchive.require_extension(file_name),
-                        name=file_name,
-                        listing_revision=self.revision,
-                    ),
+        # Only a commit pins the files; a branch name would keep a stale
+        # listing in the cache, so it is checked by ETag instead.
+        listing_revision = (
+            self.revision
+            if self.revision is not None
+            and _COMMIT_SHA.fullmatch(self.revision)
+            else None
+        )
+        members = list(top_level)
+        members.extend(
+            _list_archive_ids(
+                _archive_list_jobs(
+                    top_level,
+                    self._file_url,
+                    lambda _name: listing_revision,
                 )
             )
-
-        for logical_name in groups:
-            if logical_name in listed_splits:
-                continue
-            job = _split_archive_list_job(
-                logical_name,
-                groups,
-                hf_file_url,
-                listing_revision=self.revision,
-            )
-            if job is not None:
-                list_jobs.append((logical_name, job))
-
-        members.extend(_parallel_archive_instance_ids(list_jobs))
+        )
         return members
+
+    def _file_url(self, file_name: str) -> str:
+        return hf_hub_url(
+            repo_id=self.repo_id,
+            filename=file_name,
+            repo_type="dataset",
+            revision=self.revision,
+        )
 
     @property
     def _top_level_members(self) -> list[str]:
@@ -520,8 +505,8 @@ class ZenodoDownloader(BaseDownloader):
 
     @property
     def files_info(self) -> list[dict]:
-        session = _http_session()
-        resp = session.get(f"{self.url}/{self.record_id}", timeout=_TIMEOUT)
+        session = http_session()
+        resp = session.get(f"{self.url}/{self.record_id}", timeout=TIMEOUT)
         resp.raise_for_status()
         files = resp.json()["files"]
         if len(files) == 0:
@@ -538,55 +523,20 @@ class ZenodoDownloader(BaseDownloader):
     @property
     def members(self) -> list[str]:
         files = self.files_info
-        groups = split_zip_groups([file_info["key"] for file_info in files])
-        file_urls = {
+        names = [file_info["key"] for file_info in files]
+        urls = {
             file_info["key"]: file_info["links"]["self"] for file_info in files
         }
-
-        updated_file_names: list[str] = []
-        list_jobs: list[tuple[str, ArchiveListJob]] = []
-        listed_splits: set[str] = set()
-        for file_info in files:
-            file_name = file_info["key"]
-            updated_file_names.append(file_name)
-            if is_split_zip_volume(file_name):
-                continue
-            if file_name in groups:
-                listed_splits.add(file_name)
-                job = _split_archive_list_job(
-                    file_name,
-                    groups,
-                    file_urls.__getitem__,
-                    listing_revision=file_info.get("checksum"),
-                )
-                if job is not None:
-                    list_jobs.append((file_name, job))
-                continue
-            if RemoteArchive.is_supported_archive(file_name):
-                list_jobs.append(
-                    (
-                        file_name,
-                        ArchiveListJob(
-                            url=file_info["links"]["self"],
-                            extension=RemoteArchive.require_extension(
-                                file_name
-                            ),
-                            name=file_name,
-                            listing_revision=file_info.get("checksum"),
-                        ),
-                    )
-                )
-
-        for logical_name in groups:
-            if logical_name in listed_splits:
-                continue
-            job = _split_archive_list_job(
-                logical_name, groups, file_urls.__getitem__
+        # A file's checksum changes whenever its content does.
+        checksums = {
+            file_info["key"]: file_info.get("checksum") for file_info in files
+        }
+        updated_file_names = list(names)
+        updated_file_names.extend(
+            _list_archive_ids(
+                _archive_list_jobs(names, urls.__getitem__, checksums.get)
             )
-            if job is not None:
-                list_jobs.append((logical_name, job))
-
-        updated_file_names.extend(_parallel_archive_instance_ids(list_jobs))
+        )
         return list(dict.fromkeys(updated_file_names))
 
 
@@ -754,51 +704,15 @@ class S3Downloader(BaseDownloader):
 
     @property
     def members(self) -> list[str]:
-        paths = self.fs.find(self.bucket_name)
         key_urls = {
             self._object_key(file_path): f"s3://{file_path}"
-            for file_path in paths
+            for file_path in self.fs.find(self.bucket_name)
         }
-        groups = split_zip_groups(list(key_urls))
-
-        expanded_members: list[str] = []
-        list_jobs: list[tuple[str, ArchiveListJob]] = []
-        listed_splits: set[str] = set()
-        for file_path in paths:
-            key = self._object_key(file_path)
-            expanded_members.append(key)
-            if is_split_zip_volume(key):
-                continue
-            if key in groups:
-                listed_splits.add(key)
-                job = _split_archive_list_job(
-                    key, groups, key_urls.__getitem__
-                )
-                if job is not None:
-                    list_jobs.append((key, job))
-                continue
-            if RemoteArchive.is_supported_archive(key):
-                list_jobs.append(
-                    (
-                        key,
-                        ArchiveListJob(
-                            url=f"s3://{file_path}",
-                            extension=RemoteArchive.require_extension(key),
-                            name=key,
-                        ),
-                    )
-                )
-
-        for logical_name in groups:
-            if logical_name in listed_splits:
-                continue
-            job = _split_archive_list_job(
-                logical_name, groups, key_urls.__getitem__
-            )
-            if job is not None:
-                list_jobs.append((logical_name, job))
-
-        expanded_members.extend(_parallel_archive_instance_ids(list_jobs))
+        keys = list(key_urls)
+        expanded_members = list(keys)
+        expanded_members.extend(
+            _list_archive_ids(_archive_list_jobs(keys, key_urls.__getitem__))
+        )
         return list(dict.fromkeys(expanded_members))
 
 
@@ -1077,46 +991,12 @@ class GitHubDownloader(BaseDownloader):
             return self._cache[cache_key]
 
         repo_files = self._repository_files()
-        groups = split_zip_groups(repo_files)
-
-        expanded: list[str] = []
-        list_jobs: list[tuple[str, ArchiveListJob]] = []
-        listed_splits: set[str] = set()
-        for file_path in repo_files:
-            expanded.append(file_path)
-            if is_split_zip_volume(file_path):
-                continue
-            if file_path in groups:
-                listed_splits.add(file_path)
-                job = _split_archive_list_job(
-                    file_path, groups, self._get_raw_url
-                )
-                if job is not None:
-                    list_jobs.append((file_path, job))
-                continue
-            if not RemoteArchive.is_supported_archive(file_path):
-                continue
-            list_jobs.append(
-                (
-                    file_path,
-                    ArchiveListJob(
-                        url=self._get_raw_url(file_path),
-                        extension=RemoteArchive.require_extension(file_path),
-                        name=file_path,
-                    ),
-                )
+        expanded = list(repo_files)
+        expanded.extend(
+            _list_archive_ids(
+                _archive_list_jobs(repo_files, self._get_raw_url)
             )
-
-        for logical_name in groups:
-            if logical_name in listed_splits:
-                continue
-            job = _split_archive_list_job(
-                logical_name, groups, self._get_raw_url
-            )
-            if job is not None:
-                list_jobs.append((logical_name, job))
-
-        expanded.extend(_parallel_archive_instance_ids(list_jobs))
+        )
         self._cache[cache_key] = expanded
         return expanded
 

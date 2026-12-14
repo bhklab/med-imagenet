@@ -7,8 +7,8 @@ import time
 
 import pytest
 
-from imgnet.download.archive_listing import ArchiveListJob, list_archives_parallel
-from imgnet.utils.archive import RemoteArchive
+from imgnet.archive import ArchiveListJob, list_archives
+from imgnet.archive import RemoteArchive
 
 
 def test_parallel_listing_runs_several_archives_at_once(
@@ -41,6 +41,6 @@ def test_parallel_listing_runs_several_archives_at_once(
         )
         for i in range(4)
     ]
-    lists = list_archives_parallel(jobs)
+    lists = list_archives(jobs)
     assert lists == [[f"archive{i}.tar/inside.txt"] for i in range(4)]
     assert peak >= 2

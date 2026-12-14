@@ -10,9 +10,8 @@ from threading import Thread
 
 import pytest
 
-from imgnet.utils.archive import ArchiveListingError, RemoteArchive
-from imgnet.utils.tar_headers import (
-    TruncatedTarError,
+from imgnet.archive import ArchiveListingError, RemoteArchive
+from imgnet.archive.tar_headers import (
     list_tar_members,
     parse_pax_records,
 )
@@ -72,14 +71,18 @@ def test_gnu_long_name_and_pax_path_match_tarfile() -> None:
         (tarfile.GNU_FORMAT, [(long_name, b"scan")])
     )
     pax_blob = io.BytesIO()
-    with tarfile.open(fileobj=pax_blob, mode="w", format=tarfile.PAX_FORMAT) as tar:
+    with tarfile.open(
+        fileobj=pax_blob, mode="w", format=tarfile.PAX_FORMAT
+    ) as tar:
         payload = b"mask"
         info = tarfile.TarInfo(name="masks/very/nested/label.nii.gz")
         info.size = len(payload)
         tar.addfile(info, io.BytesIO(payload))
     archive = gnu + pax_blob.getvalue()
 
-    spans = list_tar_members(lambda start, length: archive[start : start + length])
+    spans = list_tar_members(
+        lambda start, length: archive[start : start + length]
+    )
     files = [span for span in spans if span.is_file]
 
     with tarfile.open(fileobj=io.BytesIO(archive), mode="r:") as tar:
@@ -92,7 +95,9 @@ def test_gnu_long_name_and_pax_path_match_tarfile() -> None:
 
 def test_pax_size_override_skips_to_the_next_member() -> None:
     """The octal size is 0; only the PAX size says the body is 5 bytes."""
-    records = _pax_record("path", "real/name.nii.gz") + _pax_record("size", "5")
+    records = _pax_record("path", "real/name.nii.gz") + _pax_record(
+        "size", "5"
+    )
     pax_header = _header("././@PaxHeader", len(records), b"x")
     file_header = _header("short", 0, b"0")
     other_header = _header("next.txt", 3, b"0")
@@ -108,7 +113,9 @@ def test_pax_size_override_skips_to_the_next_member() -> None:
         ]
     )
 
-    spans = list_tar_members(lambda start, length: archive[start : start + length])
+    spans = list_tar_members(
+        lambda start, length: archive[start : start + length]
+    )
     files = [span for span in spans if span.is_file]
 
     assert [(span.name, span.size) for span in files] == [
@@ -305,7 +312,7 @@ def _range_reader(data: bytes):  # noqa: ANN202
 )
 def test_a_truncated_tar_raises(cut: int, message: str) -> None:
     data = _two_member_tar()[:cut]
-    with pytest.raises(TruncatedTarError, match=message):
+    with pytest.raises(ValueError, match=message):
         list_tar_members(_range_reader(data))
 
 
@@ -337,3 +344,22 @@ def test_http_listing_of_a_truncated_tar_fails(
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+def test_gzip_body_named_tar_is_streamed_instead(tmp_path: Path) -> None:
+    import gzip
+    import io
+    import tarfile
+
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w") as tar:
+        data = b"hello"
+        info = tarfile.TarInfo("scans/a.nii.gz")
+        info.size = len(data)
+        tar.addfile(info, io.BytesIO(data))
+    path = tmp_path / "scans.tar"
+    path.write_bytes(gzip.compress(raw.getvalue()))
+
+    archive = RemoteArchive(f"file://{path}", ".tar")
+
+    assert archive.members == ["scans/a.nii.gz"]

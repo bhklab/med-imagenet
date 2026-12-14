@@ -10,7 +10,7 @@ from urllib.parse import unquote, urlparse
 import pytest
 
 from imgnet.download.downloaders import ZenodoDownloader
-from imgnet.utils.archive import (
+from imgnet.archive import (
     RemoteArchive,
     is_split_zip_volume,
     split_zip_groups,
@@ -135,7 +135,7 @@ def test_split_zip_lists_and_extracts_across_parts(
 
         return _Opener()
 
-    monkeypatch.setattr("imgnet.utils.archive.fsspec.open", fake_open)
+    monkeypatch.setattr("imgnet.archive.remote.fsspec.open", fake_open)
 
     urls = [part.resolve().as_uri() for part in parts]
     archive = RemoteArchive(urls[-1], ".zip", name="scan.zip", parts=urls)
@@ -214,3 +214,12 @@ def test_zenodo_extracts_a_member_that_crosses_parts(
     )
     assert (destination / "scan/span.bin").read_bytes() == payload["span.bin"]
     assert not (destination / "scan.z01").exists()
+
+
+def test_offset_past_4_gib_is_a_clear_error() -> None:
+    from imgnet.archive.split_zip import _pack_u32
+
+    buf = bytearray(4)
+    _pack_u32(buf, 0, 2**32 - 2)
+    with pytest.raises(ValueError, match="does not fit in 32 bits"):
+        _pack_u32(buf, 0, 2**32)

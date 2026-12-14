@@ -1,32 +1,16 @@
 from pathlib import Path, PurePosixPath
 
-import requests
-from requests.adapters import HTTPAdapter
 from tqdm import tqdm
-from urllib3.util.retry import Retry
 
-from imgnet.utils.archive import RemoteArchive
-
-_TIMEOUT = (10, 30)  # (connect, read) in seconds
-_RETRY = Retry(
-    total=3, backoff_factor=1, status_forcelist=[500, 502, 503, 504]
-)
-
-
-def _http_session() -> requests.Session:
-    """Return a requests Session with retry and timeout defaults."""
-    session = requests.Session()
-    adapter = HTTPAdapter(max_retries=_RETRY)
-    session.mount("https://", adapter)
-    session.mount("http://", adapter)
-    return session
+from imgnet.archive import RemoteArchive
+from imgnet.archive.http import TIMEOUT, http_session
 
 
 def _download_http_file(
     url: str, out_file: Path, desc: str, size: int | float | None = None
 ) -> None:
-    session = _http_session()
-    with session.get(url, stream=True, timeout=_TIMEOUT) as response:
+    session = http_session()
+    with session.get(url, stream=True, timeout=TIMEOUT) as response:
         response.raise_for_status()
         total = int(size or response.headers.get("content-length", 0))  # type: ignore
         out_file.parent.mkdir(parents=True, exist_ok=True)

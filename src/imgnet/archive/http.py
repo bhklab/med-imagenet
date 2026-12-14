@@ -1,10 +1,12 @@
-"""HTTP body that reconnects with a Range request after a broken read.
+"""HTTP and S3 access shared by the downloaders and remote archives.
 
-gzip and tarfile sit above this reader. They only call ``read``, so a
-reconnect has to happen inside ``read`` and hand back the next bytes as
-if the socket never dropped. That only works when the server answers the
-resume with 206. A 200 would restart the archive and corrupt the
-decompressor, so that response is an error.
+``http_session`` is the one place retries and timeouts are set.
+``ResumableHTTPReader`` streams one body and reconnects with a Range
+request after a broken read: gzip and tarfile sit above it and only call
+``read``, so the reconnect happens inside ``read`` and hands back the next
+bytes as if the socket never dropped. That only works when the server
+answers the resume with 206. A 200 would restart the archive and corrupt
+the decompressor, so that response is an error.
 """
 
 from __future__ import annotations
@@ -13,10 +15,91 @@ import io
 import re
 import time
 from http.client import IncompleteRead
-from typing import Any
+from typing import IO, Any
 
 import requests
 import urllib3.exceptions
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
+
+TIMEOUT = (10, 30)  # (connect, read) in seconds
+# Streaming a whole archive can stall longer between chunks.
+STREAM_TIMEOUT = (30, 300)
+_RETRY = Retry(
+    total=3, backoff_factor=1, status_forcelist=[500, 502, 503, 504]
+)
+
+
+def http_session() -> requests.Session:
+    """Return a requests Session with retry and timeout defaults."""
+    session = requests.Session()
+    adapter = HTTPAdapter(max_retries=_RETRY)
+    session.mount("https://", adapter)
+    session.mount("http://", adapter)
+    return session
+
+
+def is_http(url: str) -> bool:
+    return url.startswith(("http://", "https://"))
+
+
+def storage_options(url: str) -> dict[str, object]:
+    """fsspec options for ``url``: public S3 buckets are read anonymously."""
+    if url.startswith("s3://"):
+        return {"anon": True}
+    return {}
+
+
+class RangeNotSupportedError(Exception):
+    """The server sent the whole object instead of the requested range."""
+
+
+class LimitedReader(io.RawIOBase):
+    """Read at most ``remaining`` bytes from an already positioned body."""
+
+    def __init__(self, source: IO[bytes], remaining: int) -> None:
+        super().__init__()
+        self._source = source
+        self._remaining = remaining
+
+    def readable(self) -> bool:
+        return True
+
+    def read(self, size: int = -1) -> bytes:
+        if self._remaining <= 0:
+            return b""
+        if size is None or size < 0 or size > self._remaining:
+            size = self._remaining
+        chunk = self._source.read(size)
+        if not chunk:
+            return b""
+        self._remaining -= len(chunk)
+        return chunk
+
+
+def read_range(
+    session: requests.Session, url: str, start: int, length: int
+) -> bytes:
+    """Return ``length`` bytes from ``start``, or b"" past the end."""
+    if length <= 0:
+        return b""
+    end = start + length - 1
+    response = session.get(
+        url,
+        headers={"Range": f"bytes={start}-{end}"},
+        stream=True,
+        timeout=TIMEOUT,
+    )
+    try:
+        if response.status_code == 416:
+            return b""
+        if response.status_code != 206:
+            msg = f"status {response.status_code}"
+            raise RangeNotSupportedError(msg)
+        return response.content
+    finally:
+        response.close()
+
 
 # Failures that mean the socket died or the payload ended early.
 # Status errors are raised separately and are not retried as resumes.
@@ -37,10 +120,6 @@ _RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
 _CONTENT_RANGE = re.compile(r"^bytes (\d+)-(\d+)/(\d+|\*)$")
 
 
-class ArchiveStreamError(RuntimeError):
-    """The HTTP body could not be resumed from the last byte read."""
-
-
 class ResumableHTTPReader(io.RawIOBase):
     """Read one HTTP body, reopening with ``Range`` after a broken read."""
 
@@ -51,7 +130,7 @@ class ResumableHTTPReader(io.RawIOBase):
         session: requests.Session | None = None,
         max_retries: int = 5,
         backoff_seconds: float = 1.0,
-        timeout: tuple[float, float] = (30, 300),
+        timeout: tuple[float, float] = STREAM_TIMEOUT,
     ) -> None:
         super().__init__()
         self.url = url
@@ -74,8 +153,8 @@ class ResumableHTTPReader(io.RawIOBase):
     def read(self, size: int = -1) -> bytes:
         """Return the next bytes, reconnecting if the current body breaks."""
         if self.closed:
-            message = "read of closed archive stream"
-            raise ValueError(message)
+            msg = "read of closed archive stream"
+            raise ValueError(msg)
         if size is None or size < 0:
             size = 1024 * 1024
 
@@ -141,11 +220,11 @@ class ResumableHTTPReader(io.RawIOBase):
         while True:
             self._consecutive_failures += 1
             if self._consecutive_failures > self.max_retries:
-                message = (
+                msg = (
                     f"Gave up resuming {self.url} at byte {self.position} "
                     f"after {self.max_retries} retries: {exc}"
                 )
-                raise ArchiveStreamError(message) from exc
+                raise RuntimeError(msg) from exc
 
             delay = self.backoff_seconds * (
                 2 ** (self._consecutive_failures - 1)
@@ -196,33 +275,33 @@ class ResumableHTTPReader(io.RawIOBase):
                 self.total = _content_length(response)
             return
         if response.status_code in _RETRY_STATUSES:
-            message = (
+            msg = (
                 f"status {response.status_code} resuming {self.url} "
                 f"at byte {resume_from}"
             )
-            raise requests.HTTPError(message)
+            raise requests.HTTPError(msg)
         if response.status_code != 206:
-            message = (
+            msg = (
                 f"{self.url} does not honour Range requests "
                 f"(status {response.status_code} resuming at byte {resume_from})"
             )
-            raise ArchiveStreamError(message)
+            raise RuntimeError(msg)
         content_range = response.headers.get("Content-Range", "")
         match = _CONTENT_RANGE.match(content_range.strip())
         if match is None or int(match.group(1)) != resume_from:
-            message = (
+            msg = (
                 f"{self.url} resumed at byte {resume_from} "
                 f"but Content-Range was {content_range!r}"
             )
-            raise ArchiveStreamError(message)
+            raise RuntimeError(msg)
         if match.group(3) != "*":
             total = int(match.group(3))
             if self.total is not None and total != self.total:
-                message = (
+                msg = (
                     f"{self.url} changed size while streaming: "
                     f"{self.total} bytes, then {total}"
                 )
-                raise ArchiveStreamError(message)
+                raise RuntimeError(msg)
             self.total = total
 
     def _close_response(self) -> None:

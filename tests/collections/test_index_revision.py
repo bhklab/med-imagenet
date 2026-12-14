@@ -30,7 +30,7 @@ from imgnet.collections.revision import (
 )
 from imgnet.collections.store import IndexedDatasets
 from imgnet.download.downloaders import HuggingFaceDownloader
-from imgnet.utils.archive import RemoteArchive
+from imgnet.archive import RemoteArchive
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FIXTURE_4D_LUNG = (

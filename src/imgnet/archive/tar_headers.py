@@ -10,17 +10,12 @@ BLOCK_SIZE = 512
 
 ReadAt = Callable[[int, int], bytes]
 
-
-class RangeNotSupportedError(Exception):
-    """The server sent the whole object instead of the requested range."""
+# A ".tar" that is really gzip, bzip2 or xz: tarfile's stream mode reads it.
+_COMPRESSED_MAGIC = (b"\x1f\x8b", b"BZh", b"\xfd7zXZ\x00")
 
 
 class TarNeedsStreamError(Exception):
     """This tar cannot be listed from headers alone."""
-
-
-class TruncatedTarError(ValueError):
-    """The archive ends before a header or a member's data is complete."""
 
 
 @dataclass(frozen=True)
@@ -41,6 +36,10 @@ def list_tar_members(read_at: ReadAt) -> list[TarMemberSpan]:
     global_pax: dict[str, str] = {}
     local_pax: dict[str, str] | None = None
 
+    if read_at(0, 6).startswith(_COMPRESSED_MAGIC):
+        msg = "compressed body"
+        raise TarNeedsStreamError(msg)
+
     while True:
         header_block = read_at(offset, BLOCK_SIZE)
         if not header_block:
@@ -49,11 +48,11 @@ def list_tar_members(read_at: ReadAt) -> list[TarMemberSpan]:
             _check_reaches(read_at, offset)
             break
         if len(header_block) < BLOCK_SIZE:
-            message = (
+            msg = (
                 f"truncated tar at byte {offset}: header has "
                 f"{len(header_block)} of {BLOCK_SIZE} bytes"
             )
-            raise TruncatedTarError(message)
+            raise ValueError(msg)
         if header_block == b"\0" * BLOCK_SIZE:
             break
 
@@ -61,7 +60,8 @@ def list_tar_members(read_at: ReadAt) -> list[TarMemberSpan]:
             header_block, tarfile.ENCODING, "surrogateescape"
         )
         if header.type == tarfile.GNUTYPE_SPARSE:
-            raise TarNeedsStreamError("GNU sparse member")
+            msg = "GNU sparse member"
+            raise TarNeedsStreamError(msg)
 
         special = _consume_special(
             read_at,
@@ -78,7 +78,8 @@ def list_tar_members(read_at: ReadAt) -> list[TarMemberSpan]:
 
         pax = {**global_pax, **(local_pax or {})}
         if _is_sparse_pax(pax):
-            raise TarNeedsStreamError("PAX sparse member")
+            msg = "PAX sparse member"
+            raise TarNeedsStreamError(msg)
 
         name = _member_name(header, long_name, pax)
         size = _member_size(header, pax)
@@ -175,13 +176,13 @@ def parse_pax_records(buf: bytes) -> dict[str, str]:
         length, length_width = _pax_length(buf, position)
         record = buf[position : position + length]
         if len(record) < length or not record.endswith(b"\n"):
-            message = "truncated PAX record"
-            raise ValueError(message)
+            msg = "truncated PAX record"
+            raise ValueError(msg)
         body = record[length_width:-1]
         keyword, separator, value = body.partition(b"=")
         if separator != b"=":
-            message = "PAX record has no '='"
-            raise ValueError(message)
+            msg = "PAX record has no '='"
+            raise ValueError(msg)
         records[keyword.decode("utf-8", "surrogateescape")] = value.decode(
             "utf-8", "surrogateescape"
         )
@@ -192,13 +193,13 @@ def parse_pax_records(buf: bytes) -> dict[str, str]:
 def _pax_length(buf: bytes, position: int) -> tuple[int, int]:
     end = buf.find(b" ", position)
     if end < 0:
-        message = "PAX record has no length"
-        raise ValueError(message)
+        msg = "PAX record has no length"
+        raise ValueError(msg)
     try:
         length = int(buf[position:end])
     except ValueError as exc:
-        message = "PAX record length is not a number"
-        raise ValueError(message) from exc
+        msg = "PAX record length is not a number"
+        raise ValueError(msg) from exc
     return length, end - position + 1
 
 
@@ -212,10 +213,8 @@ def _read_exact(read_at: ReadAt, start: int, size: int) -> bytes:
         return b""
     data = read_at(start, size)
     if len(data) < size:
-        message = (
-            f"truncated tar at byte {start}: wanted {size}, got {len(data)}"
-        )
-        raise TruncatedTarError(message)
+        msg = f"truncated tar at byte {start}: wanted {size}, got {len(data)}"
+        raise ValueError(msg)
     return data
 
 
@@ -226,10 +225,11 @@ def _check_reaches(read_at: ReadAt, offset: int) -> None:
     member's padded data. An archive cut inside that data ends earlier.
     """
     if offset == 0:
-        raise TruncatedTarError("empty tar: no header at byte 0")
+        msg = "empty tar: no header at byte 0"
+        raise ValueError(msg)
     if len(read_at(offset - 1, 1)) != 1:
-        message = (
+        msg = (
             f"truncated tar: the archive ends before byte {offset}, "
             "inside the last member's data"
         )
-        raise TruncatedTarError(message)
+        raise ValueError(msg)
