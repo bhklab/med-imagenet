@@ -10,8 +10,8 @@ from threading import Thread
 
 import pytest
 
-from imgnet.archive import ArchiveListingError, RemoteArchive
-from imgnet.archive.tar_headers import (
+from imgnet.utils.remote import ArchiveListingError, RemoteArchive
+from imgnet.utils.remote.tar_headers import (
     list_tar_members,
     parse_pax_records,
 )

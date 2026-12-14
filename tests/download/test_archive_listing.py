@@ -11,7 +11,7 @@ from imgnet.download.downloaders import (
     HuggingFaceDownloader,
     S3Downloader,
 )
-from imgnet.archive import ArchiveListingError, RemoteArchive
+from imgnet.utils.remote import ArchiveListingError, RemoteArchive
 
 
 def _broken_list(self: RemoteArchive) -> list[str]:
@@ -22,7 +22,7 @@ def _broken_list(self: RemoteArchive) -> list[str]:
 def warnings(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     seen: list[str] = []
     monkeypatch.setattr(
-        "imgnet.archive.remote.logger.warning",
+        "imgnet.utils.remote.archive.logger.warning",
         lambda msg, *args, **kwargs: seen.append(str(msg)),
     )
     return seen

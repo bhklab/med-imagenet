@@ -38,7 +38,7 @@ from imgnet.download.downloaders import (
     S3Downloader,
     ZenodoDownloader,
 )
-from imgnet.archive import RemoteArchive
+from imgnet.utils.remote import RemoteArchive
 
 ZIP_BYTES = b"zip-test-file"
 TAR_BYTES = b"tar-test-file"

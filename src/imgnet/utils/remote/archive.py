@@ -23,14 +23,15 @@ from urllib.parse import urlparse
 import fsspec
 from tqdm import tqdm
 
-from imgnet.archive.cache import (
+from imgnet.loggers import logger
+from imgnet.utils.remote.cache import (
     CachedArchiveListing,
     listing_cache_enabled,
     load_cached_listing,
     resolve_listing_version,
     store_cached_listing,
 )
-from imgnet.archive.http import (
+from imgnet.utils.remote.http import (
     TIMEOUT,
     LimitedReader,
     RangeNotSupportedError,
@@ -40,13 +41,12 @@ from imgnet.archive.http import (
     read_range,
     storage_options,
 )
-from imgnet.archive.split_zip import SplitZip
-from imgnet.archive.tar_headers import (
+from imgnet.utils.remote.split_zip import SplitZip
+from imgnet.utils.remote.tar_headers import (
     TarMemberSpan,
     TarNeedsStreamError,
     list_tar_members,
 )
-from imgnet.loggers import logger
 
 SUPPORTED_EXTENSIONS = [".zip", ".tar", ".tar.gz", ".tgz"]
 TAR_EXTENSIONS = {".tar", ".tar.gz", ".tgz"}

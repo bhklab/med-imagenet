@@ -8,7 +8,7 @@ import tarfile
 import pytest
 import requests
 
-from imgnet.archive.http import ResumableHTTPReader
+from imgnet.utils.remote.http import ResumableHTTPReader
 
 
 class _ScriptedRaw:

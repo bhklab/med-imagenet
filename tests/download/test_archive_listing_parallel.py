@@ -7,8 +7,8 @@ import time
 
 import pytest
 
-from imgnet.archive import ArchiveListJob, list_archives
-from imgnet.archive import RemoteArchive
+from imgnet.utils.remote import ArchiveListJob, list_archives
+from imgnet.utils.remote import RemoteArchive
 
 
 def test_parallel_listing_runs_several_archives_at_once(

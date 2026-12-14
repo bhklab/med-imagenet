@@ -6,13 +6,13 @@ from pathlib import Path
 
 import pytest
 
-from imgnet.archive import RemoteArchive
-from imgnet.archive.cache import (
+from imgnet.utils.remote import RemoteArchive
+from imgnet.utils.remote.cache import (
     CachedArchiveListing,
     load_cached_listing,
     store_cached_listing,
 )
-from imgnet.archive.tar_headers import TarMemberSpan
+from imgnet.utils.remote.tar_headers import TarMemberSpan
 
 
 def test_store_and_load_round_trip(tmp_path: Path) -> None:

@@ -2,8 +2,8 @@ from pathlib import Path, PurePosixPath
 
 from tqdm import tqdm
 
-from imgnet.archive import RemoteArchive
-from imgnet.archive.http import TIMEOUT, http_session
+from imgnet.utils.remote import RemoteArchive
+from imgnet.utils.remote.http import TIMEOUT, http_session
 
 
 def _download_http_file(

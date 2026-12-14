@@ -10,14 +10,6 @@ import s3fs
 from tqdm import tqdm
 from tqdm.auto import tqdm as _tqdm
 
-from imgnet.archive import (
-    ArchiveListJob,
-    RemoteArchive,
-    is_split_zip_volume,
-    list_archives,
-    split_zip_groups,
-)
-from imgnet.archive.http import TIMEOUT, http_session
 from imgnet.download.base import BaseDownloader
 from imgnet.download.utils import (
     _contains_subpath,
@@ -27,6 +19,14 @@ from imgnet.download.utils import (
 )
 from imgnet.loggers import logger, tqdm_logging_redirect
 from imgnet.utils import get_idc_client
+from imgnet.utils.remote import (
+    ArchiveListJob,
+    RemoteArchive,
+    is_split_zip_volume,
+    list_archives,
+    split_zip_groups,
+)
+from imgnet.utils.remote.http import TIMEOUT, http_session
 
 os.environ["HF_HUB_DISABLE_XET"] = "1"
 from huggingface_hub import HfApi, hf_hub_url, snapshot_download

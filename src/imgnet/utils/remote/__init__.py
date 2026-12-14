@@ -1,6 +1,10 @@
-"""Read remote zip and tar archives without downloading them whole."""
+"""Read remote files without downloading them whole.
 
-from .remote import (
+Zip, split-zip and tar archives, their listing cache, and the HTTP
+helpers they share with the downloaders.
+"""
+
+from .archive import (
     SUPPORTED_EXTENSIONS,
     TAR_EXTENSIONS,
     ArchiveListingError,

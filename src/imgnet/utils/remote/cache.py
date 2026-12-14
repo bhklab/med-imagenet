@@ -18,9 +18,9 @@ from pathlib import Path
 import requests
 import s3fs
 
-from imgnet.archive.http import TIMEOUT, http_session
-from imgnet.archive.tar_headers import TarMemberSpan
 from imgnet.loggers import logger
+from imgnet.utils.remote.http import TIMEOUT, http_session
+from imgnet.utils.remote.tar_headers import TarMemberSpan
 
 _ETAG_PREFIX = "etag:"
 _VERSION_PREFIX = "version:"
