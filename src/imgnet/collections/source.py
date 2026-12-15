@@ -1,3 +1,4 @@
+import re
 from abc import abstractmethod
 from enum import Enum
 from typing import Annotated, List, Literal
@@ -65,15 +66,42 @@ class HttpSource(BaseSource):
         return HttpDownloader(self.url)
 
 
+# A 40-character hex string is a commit. Anything else is a branch or tag.
+_GITHUB_COMMIT_SHA = re.compile(r"^[0-9a-fA-F]{40}$")
+
+
 class GitHubSource(BaseSource):
     file_type: FileType
     source: Literal["github"] = "github"
     repo_id: str
+    # Commit SHA, tag or branch. None means the default branch.
+    revision: str | None = None
     post_download: list[str] = Field(default_factory=lambda: ["unzip"])
     description: str = Field(default="")
 
+    @model_validator(mode="after")
+    def validate_revision(self) -> "GitHubSource":
+        """Reject an empty revision, or 40 characters that aren't a SHA.
+
+        Branch and tag names are free-form, but GitHub resolves a
+        40-character ref only as a commit, so anything else that long is
+        a typo that would fail later as a missing ref.
+        """
+        if self.revision is None:
+            return self
+        if self.revision == "":
+            msg = "GitHub revision must not be empty"
+            raise ValueError(msg)
+        if (
+            len(self.revision) == 40
+            and _GITHUB_COMMIT_SHA.fullmatch(self.revision) is None
+        ):
+            msg = "GitHub commit revision must be 40 hexadecimal characters"
+            raise ValueError(msg)
+        return self
+
     def get_downloader(self) -> BaseDownloader:
-        return GitHubDownloader(self.repo_id)
+        return GitHubDownloader(self.repo_id, revision=self.revision)
 
 
 class S3Source(BaseSource):
@@ -104,11 +132,13 @@ class HuggingFaceSource(BaseSource):
     file_type: FileType
     source: Literal["huggingface"] = "huggingface"
     repo_id: str
+    # Commit SHA, tag or branch. None means the default branch.
+    revision: str | None = None
     post_download: list[str] = Field(default_factory=lambda: ["unzip"])
     description: str = Field(default="")
 
     def get_downloader(self) -> BaseDownloader:
-        return HuggingFaceDownloader(self.repo_id)
+        return HuggingFaceDownloader(self.repo_id, revision=self.revision)
 
 
 # The sources a CompositeSource may contain. Composites don't nest.

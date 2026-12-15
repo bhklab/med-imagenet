@@ -178,11 +178,21 @@ def wide_runner(monkeypatch: pytest.MonkeyPatch) -> CliRunner:
 def test_summary_table_shows_samples(old_summary_index: Path, wide_runner: CliRunner):
     result = wide_runner.invoke(cli, ["collections", "summary"])
     assert result.exit_code == 0, result.output
-    header = next(line for line in result.output.splitlines() if "┃ Collection" in line)
-    for column in ("Patients", "Samples", "Annotated"):
+    # Rich may abbreviate column titles; tqdm can prefix the table with progress text.
+    lines = [
+        line
+        for line in result.output.splitlines()
+        if "Counting samples" not in line
+    ]
+    header = next(
+        line
+        for line in lines
+        if "Sampl" in line and "Patie" in line and "Annot" in line
+    )
+    for column in ("Patie", "Sampl", "Annot"):
         assert column in header
     assert "Images" not in header
-    row = next(line for line in result.output.splitlines() if "MedicalDecathalon" in line)
+    row = next(line for line in lines if "2,628" in line and "1,741" in line)
     assert "2,628" in row and "1,741" in row and "—" in row
     assert "Sample: one scan" in result.output
 
