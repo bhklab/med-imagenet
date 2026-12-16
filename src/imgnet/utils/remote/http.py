@@ -15,14 +15,16 @@ from __future__ import annotations
 import io
 import re
 import time
-from collections.abc import Callable
 from http.client import IncompleteRead
-from typing import IO, Any, TypeVar
+from typing import IO, TYPE_CHECKING, Any, TypeVar
 
 import requests
 import urllib3.exceptions
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 _T = TypeVar("_T")
 
