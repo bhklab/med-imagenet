@@ -64,7 +64,10 @@ include = [
  
 
 [tool.semantic_release]
-version_variables = ["src/imgnet/__init__.py:__version__"]
+version_variables = [
+    "src/imgnet/__init__.py:__version__",
+    "CITATION.cff:version",
+]
 version_toml = ["pyproject.toml:project.version"]          # version location
 changelog_file = "CHANGELOG.md"                            # changelog file
 dist_path = "dist/"                                        # where to put dists

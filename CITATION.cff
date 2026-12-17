@@ -1,0 +1,63 @@
+cff-version: 1.2.0
+message: >-
+  If you use Med-ImageNet, please cite the abstract below
+  (preferred-citation) and the version of the software you used.
+title: Med-ImageNet
+abstract: >-
+  A standardized index of AI-ready medical imaging datasets, with a
+  command-line client (imgnet) to query, download and process them.
+type: software
+authors:
+  - given-names: Joshua
+    family-names: Siraj
+  - given-names: Declan
+    family-names: Korda
+version: 0.4.2
+license: MIT
+repository-code: "https://github.com/bhklab/med-imagenet"
+url: "https://medimagenet.com"
+keywords:
+  - medical imaging
+  - DICOM
+  - NIfTI
+  - dataset index
+  - TCIA
+  - IDC
+preferred-citation:
+  type: article
+  title: "Med-ImageNet – A Standardized Resource for AI-Ready Oncology Imaging"
+  authors:
+    - given-names: Joshua
+      family-names: Siraj
+    - given-names: Jermiah
+      family-names: Joseph
+    - given-names: Sejin
+      family-names: Kim
+    - given-names: Declan
+      family-names: Korda
+    - given-names: Muammar
+      family-names: Kabir
+    - given-names: Katy
+      family-names: Scott
+    - given-names: Mattea
+      family-names: Welch
+    - given-names: Tran
+      family-names: Truong
+    - given-names: Amber
+      family-names: Simpson
+    - given-names: Tony
+      family-names: Tadic
+    - given-names: Andrew
+      family-names: Hope
+    - given-names: Benjamin
+      family-names: Haibe-Kains
+    - given-names: Clare
+      family-names: McElcheran
+  journal: Radiotherapy and Oncology
+  volume: 218
+  start: S2318
+  end: S2319
+  year: 2026
+  month: 5
+  doi: 10.1016/S0167-8140(26)03690-X
+  url: "https://www.thegreenjournal.com/article/S0167-8140(26)03690-X/abstract"
