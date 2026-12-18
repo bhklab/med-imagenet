@@ -38,7 +38,7 @@ from imgnet.download.downloaders import (
     S3Downloader,
     ZenodoDownloader,
 )
-from imgnet.utils.archive import RemoteArchive
+from imgnet.utils.remote import RemoteArchive
 
 ZIP_BYTES = b"zip-test-file"
 TAR_BYTES = b"tar-test-file"
@@ -193,7 +193,10 @@ def downloaders(
     monkeypatch: pytest.MonkeyPatch,
 ) -> Iterator[dict[str, BaseDownloader]]:
     def fake_hf_hub_url(
-        repo_id: str, filename: str, repo_type: str = "dataset"
+        repo_id: str,
+        filename: str,
+        repo_type: str = "dataset",
+        revision: str | None = None,
     ) -> str:
         return (source_tree / filename).resolve().as_uri()
 
@@ -271,7 +274,7 @@ def downloaders(
         fake_snapshot_download,
     )
     monkeypatch.setattr(
-        "imgnet.download.downloaders._http_session", RoutingSession
+        "imgnet.download.downloaders.http_session", RoutingSession
     )
     monkeypatch.setattr("imgnet.download.downloaders.requests.get", fake_get)
     monkeypatch.setattr(GitHubDownloader, "_get_raw_url", fake_raw_url)

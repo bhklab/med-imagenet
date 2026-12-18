@@ -1,7 +1,7 @@
 [project]
 name = "med-imagenet"
 version = "0.4.2"
-description = ""
+description = "A standardized index of AI-ready medical imaging datasets"
 authors = [
     { name = "Joshua Siraj", email = "joshua.siraj@uhn.ca" },
     { name = "Declan Korda", email = "dkorda@protonmail.com" }
@@ -33,7 +33,6 @@ dependencies = [
 ]
 
 classifiers = [
-"License :: OSI Approved :: GNU General Public License v3 (GPLv3)",
 "Natural Language :: English",
 "Operating System :: OS Independent",
 "Programming Language :: Python :: 3.10",

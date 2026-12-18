@@ -6,6 +6,7 @@ from . import set_log_verbosity
 from .query import query
 from .collections import collections
 from .update_index import update_index
+from .info import info
 from .sectioned_group import SectionedGroup, CommandRegistry
 from .download import download
 
@@ -20,6 +21,7 @@ registry.add('core commands', download)
 registry.create_group("utilities", "Tools for working with imgnet collections.")
 registry.add("utilities", collections)
 registry.add("utilities", update_index)
+registry.add("utilities", info)
 
 @click.group(cls=SectionedGroup, registry=registry, no_args_is_help=True)
 @set_log_verbosity()

@@ -1,20 +1,25 @@
-import click
-from pathlib import Path
 import json
+import shlex
+from pathlib import Path
+from typing import cast
 
+import click
+import pandas as pd
 from lark.exceptions import UnexpectedInput
 from pydantic import ValidationError
 
+from imgnet.collections.revision import utc_timestamp
+from imgnet.collections.source import FileType
+from imgnet.collections.store import IndexedDatasets
 from imgnet.imgnet import ImgNet
+from imgnet.loggers import logger
 from imgnet.query import (
     CollectionQueryError,
     QueryError,
     ValidQuery,
     parse_rule_node,
 )
-from imgnet.collections.store import IndexedDatasets
-from imgnet.collections.source import FileType
-from imgnet.loggers import logger
+from imgnet.utils.environment import environment_info
 
 
 def _validation_message(exc: ValidationError) -> str:
@@ -100,7 +105,8 @@ def _render_examples(examples: list[tuple[str, list[str]]]) -> str:
     """
     blocks: list[str] = []
     for title, args in examples:
-        command = "imgnet query " + " ".join(args)
+        # Quote for a POSIX shell, so the printed line can be pasted as is.
+        command = shlex.join(["imgnet", "query", *args])
         blocks.append(f"\b\n  # {title}\n  {command}")
     return "\n\n".join(blocks)
 
@@ -128,7 +134,8 @@ def _query_help() -> str:
         "     not only the rule's modality.\n"
         "  5. == and != are unanchored, case-sensitive regular expressions\n"
         "     (re.search). (?i) makes them case-insensitive; ^...$ anchors\n"
-        "     them. String values must be double-quoted.\n"
+        "     them. Put text values in double quotes; only a single word\n"
+        "     of letters may be left unquoted.\n"
         "  6. < <= > >= compare numerically. Text that holds a number is\n"
         "     parsed; non-numeric text does not match.\n"
         "  7. Null or missing columns never match any operator, including !=.\n"
@@ -146,6 +153,81 @@ def _query_help() -> str:
 
 
 QUERY_HELP = _query_help()
+
+
+def _by_collection(results: pd.DataFrame) -> dict[str, dict[str, int]]:
+    """Row counts per collection and modality. Empty results are ``{}``."""
+    if results.empty:
+        return {}
+    if (
+        "Collection" not in results.columns
+        or "Modality" not in results.columns
+    ):
+        return {}
+
+    counts: dict[str, dict[str, int]] = {}
+    grouped = results.groupby(["Collection", "Modality"]).size()
+    for key, count in grouped.items():
+        collection, modality = cast("tuple[object, object]", key)
+        modality_counts = counts.setdefault(str(collection), {})
+        modality_counts[str(modality)] = int(count)
+    return counts
+
+
+def _failed_collections(
+    incomplete: CollectionQueryError | None,
+) -> dict[str, str]:
+    if incomplete is None:
+        return {}
+    return {
+        name: f"{type(exc).__name__}: {exc}"
+        for name, exc in incomplete.errors.items()
+    }
+
+
+def _index_label(store: IndexedDatasets) -> str:
+    if store.revision is None:
+        return "unknown revision"
+    return store.revision.commit_sha[:12]
+
+
+def _write_query_metadata(
+    output_path: Path,
+    store: IndexedDatasets,
+    valid_query: ValidQuery,
+    results: pd.DataFrame,
+    incomplete: CollectionQueryError | None,
+) -> None:
+    """Write the sidecar and the ``index`` key beside the CSV.
+
+    ``index`` is not a field of ``ValidQuery``. ``--input-path`` ignores it.
+    """
+    environment = environment_info(store.path)
+    metadata = {
+        "created_at": utc_timestamp(),
+        "environment": environment,
+        "query": valid_query.model_dump(mode="json"),
+        "results": {
+            "rows": int(len(results)),
+            "by_collection": _by_collection(results),
+            "complete": incomplete is None,
+            "failed_collections": _failed_collections(incomplete),
+        },
+    }
+    meta_path = output_path / "query_results.meta.json"
+    with meta_path.open("w", encoding="utf-8") as handle:
+        json.dump(metadata, handle, indent=2, sort_keys=False)
+        handle.write("\n")
+
+    # The extra key is outside the query schema on purpose.
+    query_document = {
+        **valid_query.model_dump(mode="json"),
+        "index": environment["index"],
+    }
+    query_path = output_path / "valid_query.json"
+    with query_path.open("w", encoding="utf-8") as handle:
+        json.dump(query_document, handle, indent=2)
+        handle.write("\n")
 
 
 @click.command(no_args_is_help=True, help=QUERY_HELP)
@@ -283,7 +365,6 @@ def query(
     else:
         output_path = Path.cwd() / "query_results"
         logger.warning(f"No output path provided, using: {output_path}")
-    output_path.mkdir(exist_ok=True)
 
     store = IndexedDatasets()
     imgnet = ImgNet(output_path, store=store)
@@ -299,18 +380,26 @@ def query(
     except QueryError as exc:
         raise click.ClickException(str(exc)) from None
 
-    results.to_csv(output_path / 'query_results.csv')
-    logger.info(f"Saved query results to {output_path / 'query_results.csv'}.")
+    # Created only once there is something to write, so a failed query
+    # leaves no empty folder behind.
+    output_path.mkdir(exist_ok=True)
+    csv_path = output_path / "query_results.csv"
+    results.to_csv(csv_path)
+    _write_query_metadata(
+        output_path, store, valid_query, results, incomplete
+    )
+    logger.info(
+        f"Saved query results to {csv_path} (index @ {_index_label(store)})."
+    )
 
-    with open(output_path / "valid_query_schema.json", "w") as f:
-        json.dump(valid_query.model_json_schema(), f, indent=2)
-    logger.info(f"Saved json schema to {output_path / 'valid_query_schema.json'}.")
-    
-    with open(output_path / "valid_query.json", "w") as f:
-        json.dump(valid_query.model_dump(mode="json"), f, indent=2)
+    with open(output_path / "valid_query_schema.json", "w") as handle:
+        json.dump(valid_query.model_json_schema(), handle, indent=2)
+    logger.info(
+        f"Saved json schema to {output_path / 'valid_query_schema.json'}."
+    )
     logger.info(f"Saved ValidQuery json to {output_path / 'valid_query.json'}.")
 
-    click.echo(str(output_path / "query_results.csv"))
+    click.echo(str(csv_path))
     if incomplete is not None:
         click.echo("INCOMPLETE RESULT: " + str(incomplete), err=True)
         raise SystemExit(1)

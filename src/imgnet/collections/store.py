@@ -11,11 +11,24 @@ import pandas as pd
 import pyarrow.dataset as ds
 from tqdm import tqdm
 
+from imgnet.collections.counts import (
+    COUNT_COLUMNS,
+    SampleCounts,
+    count_samples,
+)
+from imgnet.collections.revision import (
+    INDEX_REPO_ID,
+    REVISION_FILENAME,
+    IndexRevision,
+    read_index_revision,
+    resolve_revision,
+    utc_timestamp,
+    write_index_revision,
+)
 from imgnet.collections.source import (
     FileType,
     SourceConfig,
     TCIASource,
-
     source_adapter,
 )
 from imgnet.collections.utils import (
@@ -23,15 +36,111 @@ from imgnet.collections.utils import (
     _fetch_collection_description_tcia,
 )
 from imgnet.download import BaseDownloader, HuggingFaceDownloader
-
 from imgnet.loggers import logger, tqdm_logging_redirect
 
-from imgnet.utils import get_idc_client
+
+def _download_index(path: Path, revision: str | None) -> None:
+    """Replace ``path`` with one resolved index commit.
+
+    The revision is resolved before the existing folder is deleted. A typo
+    or a network error then leaves the current index in place.
+    """
+    sha, title = resolve_revision(revision)
+    logger.info(
+        "Downloading index %s @ %s (%s) to %s",
+        INDEX_REPO_ID,
+        sha[:12],
+        title,
+        path,
+    )
+
+    if path.exists():
+        shutil.rmtree(path)
+        logger.warning(
+            "Deleted existing indexed datasets directory at %s.",
+            path.resolve(),
+        )
+
+    download_dir = path.parent
+    download_dir.mkdir(parents=True, exist_ok=True)
+
+    # Pass the resolved sha, not the user's branch name. A branch can move
+    # between this check and the file listing.
+    downloader = HuggingFaceDownloader(INDEX_REPO_ID, revision=sha)
+    downloader.download(
+        output_path=download_dir,
+        ignore_patterns=[".git*"],
+        force_download=True,
+    )
+
+    record = IndexRevision(
+        repo_id=INDEX_REPO_ID,
+        requested_revision=revision,
+        commit_sha=sha,
+        commit_title=title,
+        downloaded_at=utc_timestamp(),
+    )
+    write_index_revision(path, record)
+
+
+def _require_local_revision(path: Path, revision: str | None) -> None:
+    """Raise when ``revision`` is not the commit already stored at ``path``.
+
+    ``revision is None`` keeps the folder as it is. A different commit is
+    not downloaded over the folder: it may be the user's only copy of a
+    frozen snapshot.
+    """
+    if revision is None:
+        return
+
+    sha, _title = resolve_revision(revision)
+    local = read_index_revision(path)
+    local_sha = local.commit_sha if local is not None else None
+    if local_sha == sha:
+        return
+
+    shown = local_sha if local_sha is not None else "an unknown revision"
+    message = (
+        f"Local index at {path} is at {shown}, not {sha}. "
+        f"Run: imgnet update-index --revision {revision}"
+    )
+    raise ValueError(message)
+
+
+def _log_loaded_index(path: Path, record: IndexRevision | None) -> None:
+    """Log the commit once, whether it was just downloaded or reused."""
+    if record is None:
+        logger.info(
+            "Index at %s: revision unknown (no %s). "
+            "Run 'imgnet update-index' to record it.",
+            path,
+            REVISION_FILENAME,
+        )
+        return
+
+    logger.info(
+        "Index %s @ %s (%s) at %s",
+        record.repo_id,
+        record.commit_sha[:12],
+        record.commit_title,
+        path,
+    )
 
 
 def _unknown_collection_message(known: list[str], name: str) -> str:
     """Build an error message with optional fuzzy name suggestions."""
-    suggestions = get_close_matches(name, known, n=5, cutoff=0.42)
+    folded = name.casefold()
+    case_match = next(
+        (candidate for candidate in known if candidate.casefold() == folded),
+        None,
+    )
+
+    # Case-only differences lose to difflib, so an exact casefold hit wins.
+    if case_match is not None:
+        suggestions = [case_match]
+    else:
+        suggestions = get_close_matches(name, known, n=5, cutoff=0.42)
+
     parts = [f"Unknown collection {name!r}."]
     if suggestions:
         parts.append("Did you mean: " + ", ".join(suggestions) + "?")
@@ -46,16 +155,25 @@ class IndexedDatasets:
     Parameters
     ----------
     path : Path | str | None
-        Path to the ``indexed_datasets`` directory
-        If not provided, the latest release from Hugging Face will be downloaded.
+        Path to the ``indexed_datasets`` directory.
+        If not provided, the default index location is used, and the index
+        is downloaded when that folder is missing.
     force_download : bool
         If true, the indexed datasets will be downloaded even if they already exist.
+    revision : str | None
+        Commit hash, tag, or branch to download. ``None`` means the latest
+        commit. When the folder already exists and ``force_download`` is
+        false, a revision other than the stored commit raises ``ValueError``
+        instead of downloading again.
     """
 
     # ---- core data access ----
 
     def __init__(
-        self, path: Path | str | None = None, force_download: bool = False
+        self,
+        path: Path | str | None = None,
+        force_download: bool = False,
+        revision: str | None = None,
     ) -> None:
         if path is None:
             path = _default_indexed_datasets_path()
@@ -64,39 +182,14 @@ class IndexedDatasets:
         logger.info(f"Indexed datasets path: {path.resolve()}")
 
         if not path.exists() or force_download:
-            from huggingface_hub import list_repo_commits
-
-            repo_id = "bhklab2026/med-image-index"
-            latest_commit = list_repo_commits(
-                repo_id=repo_id, repo_type="dataset",
-            )[0].title
-            logger.warning(
-                "Indexed datasets not found at %s or force_download is True. "
-                "Downloading latest release from Hugging Face, for repo %s. Latest commit: %s",
-                path.resolve(),
-                repo_id,
-                latest_commit,
-            )
-
-            if path.exists():
-                shutil.rmtree(path)
-                logger.warning(
-                    "Deleted existing indexed datasets directory at %s.",
-                    path.resolve(),
-                )
-
-            download_dir = path.parent
-            download_dir.mkdir(parents=True, exist_ok=True)
-
-            downloader = HuggingFaceDownloader(repo_id)
-            downloader.download(
-                output_path=download_dir,
-                ignore_patterns=[".git*"],
-                force_download=True,
-            )
+            _download_index(path, revision)
+        else:
+            _require_local_revision(path, revision)
 
         self.path = path
         self._collection_cache: dict[str, "Collection"] = {}
+        self.revision: IndexRevision | None = read_index_revision(path)
+        _log_loaded_index(path, self.revision)
 
     @property
     def summary_path(self) -> Path:
@@ -167,17 +260,57 @@ class IndexedDatasets:
     # ---- summary ----
 
     def summary(self, update: bool = False) -> dict:
-        """Parsed ``collections_summary.json``, or ``None`` if it doesn't exist."""
+        """Return ``collections_summary.json``, building it if needed.
+
+        With ``update``, or when the file doesn't exist, every entry is
+        rebuilt, which also looks up each collection's size online. A file
+        built by an older client has no sample counts; those are computed
+        from the local Parquet files and saved back to the file.
+        """
         if not self.summary_path.exists() or update:
             logger.info(
                 "Collections summary not found or update is True. Building new summary."
             )
             collection_db = self._build_collection_db()
-            with self.summary_path.open("wb") as f:
-                f.write(orjson.dumps(collection_db))
+            self._write_summary(collection_db)
             return collection_db
         logger.info("Loading collections summary from %s.", self.summary_path)
-        return orjson.loads(self.summary_path.read_bytes())
+        collection_db = orjson.loads(self.summary_path.read_bytes())
+        if self._add_missing_sample_counts(collection_db):
+            self._write_summary(collection_db)
+        return collection_db
+
+    def _write_summary(self, collection_db: dict) -> None:
+        try:
+            self.summary_path.write_bytes(orjson.dumps(collection_db))
+        except OSError as e:
+            logger.warning(
+                "Could not save the collections summary to %s: %s",
+                self.summary_path,
+                e,
+            )
+
+    def _add_missing_sample_counts(self, collection_db: dict) -> bool:
+        """Add sample counts to entries that lack them. Returns whether any changed."""
+        local = set(self.collections)
+        missing = [
+            name
+            for name, entry in collection_db.items()
+            if name in local
+            and not SampleCounts.__required_keys__ <= entry.keys()
+        ]
+        if not missing:
+            return False
+        logger.info(
+            "Counting samples for %d collection(s) from the local index.",
+            len(missing),
+        )
+        with tqdm_logging_redirect():
+            for name in tqdm(missing, desc="Counting samples"):
+                collection_db[name].update(
+                    self.get_collection(name).sample_counts
+                )
+        return True
 
     def _build_collection_db(self) -> dict:
         collection_db = {}
@@ -316,9 +449,7 @@ class Collection:
         try:
             return self.downloader.size
         except Exception as e:
-            logger.error(
-                f"Error getting size for collection {self.name}: {e}"
-            )
+            logger.error(f"Error getting size for collection {self.name}: {e}")
             return 0.0
 
     @functools.cached_property
@@ -351,14 +482,34 @@ class Collection:
             )
             supported_tags[modality].update(subset.columns.tolist())
 
-        return {modality: list(tags) for modality, tags in supported_tags.items()}
+        return {
+            modality: list(tags) for modality, tags in supported_tags.items()
+        }
+
+    @functools.cached_property
+    def sample_counts(self) -> SampleCounts:
+        """Patients, samples and annotated samples, counted from the index.
+
+        See :mod:`imgnet.collections.counts` for the definitions.
+        """
+        names = self._dataset.schema.names
+        rows = self.read_index_rows(
+            columns=[c for c in COUNT_COLUMNS if c in names]
+        )
+        return count_samples(rows, nifti=self.file_type is FileType.NIFTI)
 
     def build_summary_entry(self) -> dict:
-        """Build the summary dict for this collection (Modalities, BodyPartsExamined, Images, Size, etc.)."""
+        """Build this collection's entry in ``collections_summary.json``.
+
+        ``Images`` is the number of index rows, kept so that older clients
+        can still read the file. The counts the CLI shows are the
+        :class:`~imgnet.collections.counts.SampleCounts` keys.
+        """
         summary = {
             "Modalities": set(),
             "BodyPartsExamined": set(),
             "Images": self._dataset.count_rows(),
+            **self.sample_counts,
             "Size": self.collection_size,
             "File Type": self.file_type.value.upper(),
             "Source": self.source_config.source.upper(),
@@ -373,7 +524,9 @@ class Collection:
 
         narrow = self.read_index_rows(modalities=None, columns=cols)
         if "Modality" in narrow.columns:
-            summary["Modalities"] = narrow["Modality"].dropna().unique().tolist()
+            summary["Modalities"] = (
+                narrow["Modality"].dropna().unique().tolist()
+            )
         else:
             summary["Modalities"] = []
         if "BodyPartExamined" in narrow.columns:

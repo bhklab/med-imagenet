@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import operator
 import re
-from typing import Literal
+from typing import Any, Literal, cast
 
 import numpy as np
 import pandas as pd
@@ -96,7 +96,7 @@ def _is_scalar_null(value: object) -> bool:
     """True for None, NaN, pd.NA, and pd.NaT. Arrays are not scalar nulls."""
     if isinstance(value, (list, tuple, np.ndarray)):
         return False
-    return bool(pd.isna(value))
+    return bool(pd.isna(cast("Any", value)))
 
 
 def _cell_tokens(tag_value: object) -> list[object] | None:
@@ -219,7 +219,7 @@ class ConditionRule(BaseModel):
                     if token is None or _is_scalar_null(token):
                         return False
                     try:
-                        number = float(token)
+                        number = float(cast("Any", token))
                     except (TypeError, ValueError):
                         # Dirty text is a non-match. The caller warns once
                         # per rule per collection, not once per row.

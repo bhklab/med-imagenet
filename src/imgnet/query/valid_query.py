@@ -8,6 +8,7 @@ import pandas as pd
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from imgnet.collections.source import FileType
+from imgnet.collections.store import _unknown_collection_message
 from imgnet.loggers import logger
 from imgnet.query.rule import BoolRule, ConditionRule, NonNumericSkips
 
@@ -171,10 +172,20 @@ class ValidQuery(BaseModel):
                 ]
         else:
             collections = list(requested_collections)
-            if collections == ["all"] or collections == ["ALL"]:
+            if collections in (["all"], ["ALL"]):
                 collections = list(supported_collections)
 
         logger.debug("Resolved collections: %s", collections)
+
+        unknown_names = [
+            name for name in collections if name not in supported_collections
+        ]
+        if unknown_names:
+            details = [
+                _unknown_collection_message(supported_collections, name)
+                for name in unknown_names
+            ]
+            raise QueryError("\n".join(details))
 
         for collection_name in collections:
             collection_obj = store.get_collection(collection_name)
@@ -190,7 +201,7 @@ class ValidQuery(BaseModel):
                         f"Collection {collection_name!r} is of type {actual_ft.value}, "
                         f"but query requested {expected}."
                     )
-                    raise ValueError(msg)
+                    raise QueryError(msg)
 
         self._reject_unknown_modalities(store)
 
