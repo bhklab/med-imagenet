@@ -35,6 +35,7 @@ from imgnet.utils.remote.http import (
     TIMEOUT,
     LimitedReader,
     RangeNotSupportedError,
+    RangeReader,
     ResumableHTTPReader,
     http_session,
     is_http,
@@ -230,13 +231,13 @@ class RemoteArchive:
                 reader.close()
             return
 
-        with fsspec.open(
-            self.url, mode="rb", **storage_options(self.url)
-        ).open() as remote_file:
-            yield cast("IO[bytes]", remote_file)
+        with self._open_remote(self.url) as remote_file:
+            yield remote_file
 
     def _open_remote(self, url: str) -> IO[bytes]:
         """Open one remote file for seeking reads (HTTP range requests)."""
+        if is_http(url):
+            return cast("IO[bytes]", RangeReader(url))
         opened = fsspec.open(url, mode="rb", **storage_options(url))
         return cast("IO[bytes]", opened.open())
 
@@ -263,33 +264,29 @@ class RemoteArchive:
         A split zip is the parts in order, not the ``.zip`` piece alone.
 
         Servers with range requests (Zenodo, Hugging Face, S3) only send the
-        central directory and the members that are read. Servers without
-        them make ``ZipFile`` raise, so the whole body is copied first.
+        central directory and the members that are read. For a server
+        without them the whole body is copied first.
         """
         if self.part_urls:
             with self._open_split_zip() as split_zip:
                 yield split_zip
             return
-        opened: zipfile.ZipFile | None = None
-        with self._open_archive() as remote:
-            try:
-                opened = zipfile.ZipFile(remote)
-            except (ValueError, OSError, zipfile.BadZipFile) as e:
-                if not is_http(self.url):
-                    raise
-                logger.info(
-                    f"{self.url} does not support seeking ({e}); "
-                    "downloading the whole zip first"
-                )
-            if opened is not None:
-                with opened:
-                    yield opened
-                return
+        try:
+            remote = self._open_remote(self.url)
+        except RangeNotSupportedError:
+            logger.info(
+                f"{self.url} does not support range requests; "
+                "downloading the whole zip first"
+            )
+        else:
+            with remote, zipfile.ZipFile(remote) as zip_ref:
+                yield zip_ref
+            return
         with (
-            self._open_archive() as remote,
+            self._open_archive(streaming=True) as body,
             tempfile.TemporaryFile() as spool,
         ):
-            shutil.copyfileobj(remote, spool)
+            shutil.copyfileobj(body, spool)
             spool.seek(0)
             with zipfile.ZipFile(spool) as zip_ref:
                 yield zip_ref

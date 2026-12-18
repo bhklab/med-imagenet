@@ -1,6 +1,7 @@
 """HTTP and S3 access shared by the downloaders and remote archives.
 
 ``http_session`` is the one place retries and timeouts are set.
+``RangeReader`` is a seekable file over range requests, for zips.
 ``ResumableHTTPReader`` streams one body and reconnects with a Range
 request after a broken read: gzip and tarfile sit above it and only call
 ``read``, so the reconnect happens inside ``read`` and hands back the next
@@ -15,12 +16,17 @@ import io
 import re
 import time
 from http.client import IncompleteRead
-from typing import IO, Any
+from typing import IO, TYPE_CHECKING, Any, TypeVar
 
 import requests
 import urllib3.exceptions
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+_T = TypeVar("_T")
 
 TIMEOUT = (10, 30)  # (connect, read) in seconds
 # Streaming a whole archive can stall longer between chunks.
@@ -86,7 +92,11 @@ def read_range(
     end = start + length - 1
     response = session.get(
         url,
-        headers={"Range": f"bytes={start}-{end}"},
+        # A compressed range would not line up with the file's bytes.
+        headers={
+            "Range": f"bytes={start}-{end}",
+            "Accept-Encoding": "identity",
+        },
         stream=True,
         timeout=TIMEOUT,
     )
@@ -113,6 +123,141 @@ _BROKEN_READ = (
     requests.exceptions.ConnectionError,
     requests.exceptions.Timeout,
 )
+
+
+class RangeReader(io.RawIOBase):
+    """A remote file that can seek, read in blocks with range requests.
+
+    Every request has the session's retries and timeout, and a body that
+    breaks partway is requested again. Raises ``RangeNotSupportedError``
+    on opening when the server ignores ``Range``.
+    """
+
+    def __init__(
+        self,
+        url: str,
+        *,
+        session: requests.Session | None = None,
+        block_size: int = 5 * 1024 * 1024,
+        max_retries: int = 3,
+        backoff_seconds: float = 1.0,
+    ) -> None:
+        super().__init__()
+        self.url = url
+        self.session = session or http_session()
+        self.block_size = block_size
+        self.max_retries = max_retries
+        self.backoff_seconds = backoff_seconds
+        self._position = 0
+        # The last bytes fetched, and where they start in the file.
+        self._block = b""
+        self._block_start = 0
+        try:
+            self.size = self._read_size()
+        except BaseException:
+            self.close()
+            raise
+
+    def readable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return True
+
+    def tell(self) -> int:
+        return self._position
+
+    def seek(self, offset: int, whence: int = io.SEEK_SET) -> int:
+        if whence == io.SEEK_CUR:
+            offset += self._position
+        elif whence == io.SEEK_END:
+            offset += self.size
+        if offset < 0:
+            raise OSError("negative seek position")
+        self._position = offset
+        return offset
+
+    def read(self, size: int = -1) -> bytes:
+        if self.closed:
+            msg = "read of closed remote file"
+            raise ValueError(msg)
+        start = self._position
+        end = self.size
+        if size is not None and size >= 0:
+            end = min(start + size, end)
+        if start >= end:
+            return b""
+        block_end = self._block_start + len(self._block)
+        if start < self._block_start or end > block_end:
+            self._fetch(start, end)
+        self._position = end
+        return self._block[start - self._block_start : end - self._block_start]
+
+    def close(self) -> None:
+        if not self.closed:
+            self.session.close()
+        super().close()
+
+    def _fetch(self, start: int, end: int) -> None:
+        """Make ``_block`` hold ``start`` to ``end``, fetching whole blocks."""
+        kept = b""
+        first = start - start % self.block_size
+        block_end = self._block_start + len(self._block)
+        if self._block_start <= start < block_end:
+            # A read that runs past the block only needs what follows it.
+            kept = self._block[start - self._block_start :]
+            first = block_end
+        last = min(-(-end // self.block_size) * self.block_size, self.size)
+
+        def fetch() -> bytes:
+            data = read_range(self.session, self.url, first, last - first)
+            if len(data) != last - first:
+                msg = (
+                    f"{self.url} sent {len(data)} of {last - first} bytes "
+                    f"from byte {first}"
+                )
+                raise requests.ConnectionError(msg)
+            return data
+
+        self._block = kept + self._retry(fetch)
+        self._block_start = first - len(kept)
+
+    def _read_size(self) -> int:
+        def fetch() -> int:
+            with self.session.get(
+                self.url,
+                headers={"Range": "bytes=0-0", "Accept-Encoding": "identity"},
+                stream=True,
+                timeout=TIMEOUT,
+            ) as response:
+                response.raise_for_status()
+                content_range = response.headers.get("Content-Range", "")
+                match = _CONTENT_RANGE.match(content_range.strip())
+                if (
+                    response.status_code != 206
+                    or match is None
+                    or match.group(3) == "*"
+                ):
+                    raise RangeNotSupportedError(self.url)
+                return int(match.group(3))
+
+        return self._retry(fetch)
+
+    def _retry(self, fetch: Callable[[], _T]) -> _T:
+        """Call ``fetch`` again after a dropped connection or a 5xx.
+
+        The session retries a request until its headers arrive. This also
+        covers a body that stops partway, and a server that is still failing
+        after the session gives up.
+        """
+        for attempt in range(self.max_retries):
+            try:
+                return fetch()
+            except requests.HTTPError:
+                raise
+            except requests.RequestException:
+                time.sleep(self.backoff_seconds * 2**attempt)
+        return fetch()
 
 
 # A resume answered with one of these is retried like a dropped connection.
